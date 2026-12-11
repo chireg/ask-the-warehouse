@@ -34,6 +34,7 @@ class CallBudget:
         return {
             "llm_calls": len(self.calls),
             "llm_retries": sum(c.retries for c in self.calls),
+            "llm_retry_wait_ms": sum(c.retry_wait_ms for c in self.calls),
             "input_tokens": sum(c.input_tokens or 0 for c in self.calls),
             "output_tokens": sum(c.output_tokens or 0 for c in self.calls),
         }
@@ -61,6 +62,7 @@ class BudgetedLLM:
         if b.used + 1 + self.reserve > b.max_calls:
             raise LLMError("budget", f"LLM call cap of {b.max_calls} reached at node {self.node}")
         b.used += 1
+        b.tracer.llm_start(b.run_id, self.node, system, prompt, self.name)
         start = time.perf_counter()
         try:
             resp = self.inner.complete(system, prompt, schema=schema, max_tokens=max_tokens)
@@ -73,6 +75,9 @@ class BudgetedLLM:
                 ok=False,
                 ms=(time.perf_counter() - start) * 1000,
                 error=f"{kind}: {msg}"[:200],
+                retries=getattr(e, "retries", 0) if isinstance(e, LLMError) else 0,
+                retry_reasons=list(getattr(e, "retry_reasons", ())) if isinstance(e, LLMError) else [],
+                retry_wait_ms=getattr(e, "retry_wait_ms", 0.0) if isinstance(e, LLMError) else 0.0,
             )
             b.calls.append(call)
             b.tracer.llm_call(b.run_id, self.node, system, prompt, None, call)
@@ -84,6 +89,8 @@ class BudgetedLLM:
             input_tokens=resp.input_tokens,
             output_tokens=resp.output_tokens,
             retries=resp.retries,
+            retry_reasons=list(resp.retry_reasons),
+            retry_wait_ms=resp.retry_wait_ms,
             ms=(time.perf_counter() - start) * 1000,
         )
         b.calls.append(call)

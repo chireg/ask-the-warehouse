@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import logging
+
 import anthropic
 import httpx
 import pytest
@@ -126,7 +128,7 @@ def test_gemini_without_key_fails_on_use():
 
 class FakeAnthropic:
     def __init__(self, resp):
-        self.resp = resp
+        self.resp = list(resp) if isinstance(resp, list) else resp
         self.calls = []
         create = lambda **kw: self._create("beta", kw)  # noqa: E731
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=create))
@@ -134,9 +136,10 @@ class FakeAnthropic:
 
     def _create(self, which, kw):
         self.calls.append((which, kw))
-        if isinstance(self.resp, Exception):
-            raise self.resp
-        return self.resp
+        o = self.resp.pop(0) if isinstance(self.resp, list) else self.resp
+        if isinstance(o, Exception):
+            raise o
+        return o
 
 
 def a_resp(stop="end_turn"):
@@ -194,7 +197,9 @@ def test_anthropic_refusal():
 )
 def test_anthropic_error_mapping(exc_cls, status, kind):
     resp = httpx.Response(status, request=httpx.Request("POST", "http://x"))
-    llm = AnthropicLLM("m", client=FakeAnthropic(exc_cls("boom", response=resp, body=None)))
+    llm = AnthropicLLM(
+        "m", client=FakeAnthropic(exc_cls("boom", response=resp, body=None)), sleep=lambda s: None
+    )
     with pytest.raises(LLMError) as ei:
         llm.complete("s", "p")
     assert ei.value.kind == kind
@@ -203,8 +208,9 @@ def test_anthropic_error_mapping(exc_cls, status, kind):
 def test_anthropic_connection_error():
     exc = anthropic.APIConnectionError(request=httpx.Request("POST", "http://x"))
     with pytest.raises(LLMError) as ei:
-        AnthropicLLM("m", client=FakeAnthropic(exc)).complete("s", "p")
+        AnthropicLLM("m", client=FakeAnthropic(exc), sleep=lambda s: None).complete("s", "p")
     assert ei.value.kind == "api"
+    assert ei.value.retries == 3 and ei.value.retry_reasons == ("connection",) * 3
 
 
 def make(**env):
@@ -244,3 +250,177 @@ def test_budget_error_kind():
     e = LLMError("budget", "x")
     assert e.kind == "budget"
     assert str(e).startswith("budget:")
+
+
+# ---- retry reasons ----
+
+
+def test_gemini_retry_503_short_backoff():
+    llm, sleeps = gemini(FakeGenai([err(503), err(503), gemini_resp()]))
+    r = llm.complete("s", "p", schema=SCHEMA)
+    assert sleeps == [0.5, 1.0]
+    assert r.retry_reasons == ("http_503", "http_503")
+    assert r.retry_wait_ms == 1500 and r.retries == 2
+
+
+def test_gemini_retry_429_uses_retry_delay():
+    llm, sleeps = gemini(FakeGenai([err(429, "7s"), gemini_resp()]))
+    r = llm.complete("s", "p")
+    assert sleeps == [7.0] and r.retry_reasons == ("http_429",)
+
+
+def test_gemini_retry_429_without_hint_uses_429_base():
+    llm, sleeps = gemini(FakeGenai([err(429), gemini_resp()]))
+    r = llm.complete("s", "p")
+    assert sleeps == [2.0] and r.retry_reasons == ("http_429",) and r.retry_wait_ms == 2000
+
+
+def test_gemini_retry_500_and_504():
+    llm, sleeps = gemini(FakeGenai([err(500), err(504), gemini_resp()]))
+    r = llm.complete("s", "p")
+    assert r.retry_reasons == ("http_500", "http_504") and sleeps == [0.5, 1.0]
+
+
+def test_gemini_connection_error_retried():
+    llm, sleeps = gemini(FakeGenai([httpx.ConnectError("x"), gemini_resp()]))
+    r = llm.complete("s", "p")
+    assert r.retry_reasons == ("connection",) and sleeps == [0.5]
+
+
+def test_gemini_read_timeout_not_retried_by_default():
+    client = FakeGenai([httpx.ReadTimeout("slow")])
+    llm, sleeps = gemini(client)
+    with pytest.raises(LLMError) as ei:
+        llm.complete("s", "p")
+    assert ei.value.kind == "api" and "timeout" in ei.value.message
+    assert ei.value.retries == 0 and sleeps == [] and len(client.calls) == 1
+
+
+def test_gemini_read_timeout_retried_when_enabled():
+    llm, sleeps = gemini(FakeGenai([httpx.ReadTimeout("slow"), gemini_resp()]), retry_timeouts=True)
+    r = llm.complete("s", "p")
+    assert r.retry_reasons == ("timeout",) and sleeps == [0.5]
+
+
+def test_gemini_exhausted_retries_carry_reasons():
+    llm, sleeps = gemini(FakeGenai([err(503)] * 4), max_retries=3)
+    with pytest.raises(LLMError) as ei:
+        llm.complete("s", "p")
+    e = ei.value
+    assert e.kind == "api" and e.retries == 3
+    assert e.retry_reasons == ("http_503",) * 3 and e.retry_wait_ms == 3500
+
+
+def test_gemini_quota_fast_fail_keeps_reason():
+    llm, sleeps = gemini(FakeGenai([err(429, "3600s")]))
+    with pytest.raises(LLMError) as ei:
+        llm.complete("s", "p")
+    assert ei.value.kind == "rate_limit" and sleeps == []
+    assert ei.value.retry_reasons == ()  # no retry happened
+
+
+def test_retry_logged_at_info(caplog):
+    llm, _ = gemini(FakeGenai([err(503), gemini_resp()]))
+    with caplog.at_level(logging.INFO, logger="warehouse_agent.llm"):
+        llm.complete("s", "p")
+    assert any("reason=http_503 wait=0.50s" in m for m in caplog.messages)
+    assert any("LLM retry 1/3 provider=gemini" in m for m in caplog.messages)
+
+
+def _status_exc(cls, status, headers=None):
+    resp = httpx.Response(status, headers=headers, request=httpx.Request("POST", "https://x"))
+    return cls("boom", response=resp, body=None)
+
+
+def test_anthropic_retries_rate_limit_with_retry_after():
+    exc = _status_exc(anthropic.RateLimitError, 429, {"retry-after": "3"})
+    sleeps = []
+    llm = AnthropicLLM("m", client=FakeAnthropic([exc, a_resp()]), sleep=sleeps.append)
+    r = llm.complete("s", "p")
+    assert sleeps == [3.0] and r.retry_reasons == ("http_429",)
+    assert r.retries == 1 and r.retry_wait_ms == 3000
+
+
+def test_anthropic_overloaded_529_and_connection():
+    exc529 = _status_exc(anthropic.APIStatusError, 529)
+    conn = anthropic.APIConnectionError(request=httpx.Request("POST", "https://x"))
+    sleeps = []
+    llm = AnthropicLLM("m", client=FakeAnthropic([exc529, conn, a_resp()]), sleep=sleeps.append)
+    r = llm.complete("s", "p")
+    assert r.retry_reasons == ("http_529", "connection") and sleeps == [0.5, 1.0]
+
+
+def test_anthropic_auth_not_retried():
+    exc = _status_exc(anthropic.AuthenticationError, 401)
+    client = FakeAnthropic([exc])
+    sleeps = []
+    with pytest.raises(LLMError) as ei:
+        AnthropicLLM("m", client=client, sleep=sleeps.append).complete("s", "p")
+    assert ei.value.kind == "auth" and sleeps == [] and len(client.calls) == 1
+
+
+def test_anthropic_timeout_not_retried_by_default():
+    exc = anthropic.APITimeoutError(request=httpx.Request("POST", "https://x"))
+    sleeps = []
+    with pytest.raises(LLMError) as ei:
+        AnthropicLLM("m", client=FakeAnthropic([exc]), sleep=sleeps.append).complete("s", "p")
+    assert "timeout" in ei.value.message and sleeps == []
+
+
+def test_get_llm_passes_retry_settings():
+    s = make(
+        LLM_PROVIDER="gemini", gemini_api_key="k", llm_retry_429_base_seconds=3.0,
+        llm_retry_5xx_base_seconds=0.25, llm_retry_timeouts=True,
+    )
+    g = get_llm(s)
+    assert (g.retry_429_base_seconds, g.retry_5xx_base_seconds, g.retry_timeouts) == (3.0, 0.25, True)
+    a = get_llm(make(LLM_PROVIDER="anthropic", llm_retry_5xx_base_seconds=0.25))
+    assert a.retry_5xx_base_seconds == 0.25
+
+
+def test_anthropic_sdk_client_has_no_internal_retries(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: seen.update(kw) or object())
+    llm = AnthropicLLM("m", settings=make(LLM_PROVIDER="anthropic"))
+    llm.client
+    assert seen["max_retries"] == 0
+
+
+# ---- compat mode (Gemma judge) ----
+
+
+def test_compat_inlines_system_and_omits_schema():
+    client = FakeGenai([gemini_resp()])
+    llm, _ = gemini(client, compat=True, thinking_level="low")
+    r = llm.complete("SYS", "hi", schema=SCHEMA)
+    kw = client.calls[0]
+    cfg = kw["config"]
+    assert kw["contents"].startswith("<instructions>\nSYS\n</instructions>\n\nhi")
+    assert "Reply with only a JSON object that matches this JSON schema:" in kw["contents"]
+    assert '"sql"' in kw["contents"]
+    assert cfg.system_instruction is None and cfg.thinking_config is None
+    assert cfg.response_mime_type is None and cfg.response_json_schema is None
+    assert r.data == {"sql": "SELECT 1", "notes": "n"}
+
+
+def test_compat_parses_fenced_json():
+    llm, _ = gemini(FakeGenai([gemini_resp('```json\n{"a": 1}\n```')]), compat=True)
+    assert llm.complete("s", "p", schema=SCHEMA).data == {"a": 1}
+
+
+def test_compat_parses_json_with_prose_around_it():
+    text = 'Sure! Here you go: {"a": {"b": "x}y"}, "c": 2} Hope that helps.'
+    llm, _ = gemini(FakeGenai([gemini_resp(text)]), compat=True)
+    assert llm.complete("s", "p", schema=SCHEMA).data == {"a": {"b": "x}y"}, "c": 2}
+    llm2, _ = gemini(FakeGenai([gemini_resp("no json here")]), compat=True)
+    assert llm2.complete("s", "p", schema=SCHEMA).data is None
+
+
+def test_non_compat_unchanged():
+    client = FakeGenai([gemini_resp('```json\n{"a": 1}\n```')])
+    llm, _ = gemini(client)
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    kw = client.calls[0]
+    assert kw["contents"] == "hi" and kw["config"].system_instruction == "sys"
+    assert kw["config"].response_mime_type == "application/json"
+    assert r.data is None  # strict parse only

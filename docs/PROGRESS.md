@@ -27,7 +27,7 @@ Repo: GitHub `chireg/ask-the-warehouse` (public), branch `main`.
 | 3 | Text-to-SQL tool with guardrails | Done | `c8c980e` |
 | 4 | LangGraph agent | Done | `d74be66` |
 | 5 | FastAPI + Streamlit UI | Done | `d74be66` |
-| 6 | Langfuse tracing + RAGAS evaluation | In progress (planning, Opus) | — |
+| 6 | Langfuse tracing + RAGAS evaluation | Done (awaiting commit approval) | — |
 | 7 | Architecture docs, design decisions, results | Not started | — |
 
 Other commits: `869331f` (Workload Identity Federation for Anthropic), `b6ccf13` (configurable LLM
@@ -56,7 +56,7 @@ User decisions already made:
 | T7 | `eval/agent_golden.jsonl` (20 questions), `agent/scoring.py` | Done | Routes: 8 sql, 5 retrieval, 3 both, 4 none. Numbers verified against DuckDB |
 | T8 | `agent/graph.py`, `agent/agent.py` | Done | `Agent.ask` never raises. Deviation: with a cap of 3 a failed SQL cannot be repaired, so the canned "tools failed" answer is used (2 calls) |
 | T9 | `scripts/eval_agent.py`, `scripts/ask.py`, `check_services` | Done | `--dry-run`, `--route-only`, `--max-calls`, `--delay`; refuses Anthropic without `--allow-paid` |
-| T10 | Live smoke, route-only eval, full eval, README | Done | Full eval passed 19/20 on 47 LLM calls |
+| T10 | `eval_agent` tracing, tags, scores | Done (Haiku) | Flags `--tracing`, `--run-name`, `--no-scores`, `--log/--no-log`. The default log is `eval/runs/<run>.jsonl`. Scores: BOOLEAN `eval_passed` and the `*_ok` checks, plus NUMERIC `eval_llm_calls` and `eval_retry_wait_s`. 8 tests. Lead fix: the duplicate `eval` tag is removed |
 
 Test suite: **470 passed** (`uv run pytest -q`).
 
@@ -94,6 +94,43 @@ Test suite: **470 passed** (`uv run pytest -q`).
      `docs/PROGRESS.md`.
 
    Never commit `.env`.
+
+## 3a. Phase 6 detail (current work)
+
+Plan: `docs/plans/phase6-observability-eval.md`. Read §1 (design) and §2 (tasks) first. The
+user accepted every §3 recommendation except open question 4. For the judge model the user
+chose **`gemma-4-31b-it`**, run through the Gemini API with the same key (see plan §1.10, "compat
+mode"). The accepted recommendations:
+
+- SDK `langfuse` v4 with server v3;
+- an in-house RAGAS-lite judge;
+- fused faithfulness;
+- the 13 references;
+- `TRACING` default `none`;
+- retry bases of 0.5 s for 503 and 2 s for 429, with no timeout retries;
+- background warm-up;
+- no Langfuse datasets.
+
+The live budget is about 85 Gemini calls plus 1 Gemma probe; it is still to be approved at T12.
+
+Wave 3 models (user decision): T9 Sonnet, T10 and T11 Haiku, to save cost.
+
+Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (lead).
+
+| Task | What | Status | Notes |
+|---|---|---|---|
+| T1 | `langfuse>=4.18,<5`; all Phase 6 settings; `.env.example`; `.gitignore` | Done | langfuse 4.18.0, otel 1.46.1. Deviation: the env pattern lookahead is now a validator (the pydantic regex engine has no lookahead). Suite 494 passed |
+| T2 | Warm-up: `Agent.warmup`, API background warm-up, `/health` warm-up status, `--warmup` | Done | 0 LLM calls. `/health` reports `warmup` as disabled, pending, done or failed, plus `warmup_ms`. `--warmup/--no-warmup` on ask.py and eval_agent.py. `warmup_s` is in every eval log record. 11 tests |
+| T3 | Retry reasons and wait time in `llm.py`, `LLMCall`, budget, eval summary; 503 base 0.5 s, 429 base 2 s | Done | Reasons `http_429/500/503/504/529`, `timeout`, `connection`; logged at INFO. Anthropic uses our own retry loop (SDK `max_retries=0`). `GeminiLLM(compat=True)` is the Gemma mode, and `get_llm` does not set it, so the judge builder must. 24 tests. Wave 1 suite: 529 passed |
+| T4 | Judge metrics, prompts, cache (`src/warehouse_agent/judge/`) | Done | 16 tests; `PROMPT_VERSION=ragas-lite-v1`; extra `answer_judge_schema(max_claims)` |
+| T5 | Tracer `node_start`/`llm_start`, node `detail`, `plan_only` tracing | Done | `llm_start` is emitted after the cap check, so a refused call emits nothing. `detail` per node: plan dict; SQL text and row count; retrieval queries and citations; check results. Older tracers are tolerated through `getattr`. 10 tests |
+| T6 | Golden references for context recall (13 cases) | Done | All numbers checked in DuckDB. a04 wording now says it excludes canceled and unavailable orders (the number is unchanged; 45,101 if they are included). 4 tests |
+| T7 | Judge samples and runner | Done | 2 calls per eligible question. Builds only `GeminiLLM` with `compat`. No key means a config error before any call. Invalid output is never cached. 28 tests. Note for T12: a perfect `context_utilization` shows 0.9999999999 (the 1e-10 term), so round it in display |
+| T8 | `LangfuseTracer`, `build_tracer` | Done | SDK names checked against 4.18. Trace id = run_id. Generations carry usage and retry metadata. Tags `route:`/`status:` are set at the end of the run. `capture_content=False` mode. Flush and shutdown are bounded. 24 tests, including an offline real-SDK export |
+| T9 | Wiring: `from_settings`, `ask.py`, `check_services`, end-to-end fake test | Done | `from_settings(trace_tags=)` builds and owns the tracer. API tags `api`, CLI tags `cli`. `ask.py --tracing`. New check_services line "Tracing". 8 tests. To verify at T12: the trace URL that `ask.py` prints uses project slug `ask-the-warehouse`, but Langfuse URLs use the project id |
+| T10 | `eval_agent` tracing, tags, scores | In progress (Haiku) | |
+| T11 | `scripts/eval_ragas.py` | Done (Haiku) | `--from-log` (repeatable), `--ids`, `--limit`, `--metrics`, `--max-calls 40`, `--delay 4`, `--dry-run`, `--no-cache`, `--push-scores`, `--trace-judge`, `--out`. 15 tests. Lead fix: `--push-scores` now turns Langfuse on even with `TRACING=none` |
+| T12 | Integration, live stages A–C, README | Done (lead) | Every stage was run on day 1: 55 flash-lite calls and 37 Gemma calls, with no daily quota hit. Agent eval 18/20, then 20/20 after the fixes for a04 (SQL date rule, live re-run passed) and a13 (the language check ignores quotes). Median 5.0 s, p95 12.2 s. Judge on 16 samples: faithfulness 1.000, relevancy 0.879, utilization 0.994, recall 1.000 (n=13). Lead fixes: `EVAL_JUDGE_TIMEOUT_SECONDS=180`, `EVAL_JUDGE_MAX_TOKENS` 2048 to 4096, `--push-scores` forces Langfuse on, duplicate `eval` tag removed. README updated |
 
 ## 4. Architecture at a glance
 
@@ -139,6 +176,9 @@ Test suite: **470 passed** (`uv run pytest -q`).
   (95%), 20 LLM calls, 41.5k input tokens, 2.4 s median latency. The one failure (q15) excluded
   canceled orders; that is a defensible reading.
 - **Agent** (Phase 4): see T10 above.
+- **Phase 6 re-run** (traced): 20/20 after fixes; median/p95 latency 5.0/12.2 s, down from
+  7.0/16.4 s. RAGAS-style scores (Gemma judge, 16 samples): faithfulness 1.000, answer relevancy
+  0.879, context utilization 0.994, context recall 1.000.
 
 ## 6. Important facts and gotchas
 
@@ -166,11 +206,24 @@ Test suite: **470 passed** (`uv run pytest -q`).
   - Phase 5 must serialise agent calls, because the shared psycopg connection and the MPS models
     are not thread-safe.
 
+- **Latency profile (2026-12-11, 8 Gemini calls, `a02`, `a07`, `a12`):**
+  - The first search after startup took 9.3 s, because it loads the embedding model and the reranker.
+    Warm searches take 160 ms with rerank and 15 ms without; the retrieve node takes about 0.3 s.
+  - Warm Gemini flash-lite calls take 1.0 to 1.3 s each (plan, sql and answer alike).
+  - Warm totals: 2.6 s for retrieval, 3.7 s for both, 9.4 s for SQL. The SQL figure includes 2
+    transport retries that turned a 1 s call into 6.6 s.
+  - The check and finish nodes and the graph overhead are about 0 ms.
+  - So the latency comes from cold start and from retries, not from steady-state work. Next fixes:
+    warm the models at API startup, and log the reason for each retry (429 or 503).
+
 ## 7. Next steps, in order
 
-1. Phase 6: a `LangfuseTracer` implementing the `Tracer` protocol in `agent/trace.py`, and RAGAS
-   on `AgentResult.contexts()`.
+1. Commit Phase 6, after user approval.
 2. Phase 7: architecture and results docs.
+3. Optional:
+   - fused plan+SQL call to save about 1.1 s on SQL questions;
+   - Langfuse datasets;
+   - a ragas library comparison on 2 samples.
 
 ## 8. Session log (newest last)
 
@@ -217,3 +270,15 @@ Test suite: **470 passed** (`uv run pytest -q`).
     with a lock, and requests use strict pydantic models.
   - With the user's approval, committed Phases 4 and 5 in one commit and pushed it (`d74be66`).
   - Next: plan Phase 6 (Langfuse tracing and RAGAS).
+
+- **2026-12-11, Claude Opus 5.5, Phase 6**
+  - Ran a latency profile (8 calls): the cold model load took 9.3 s, and retries caused the
+    spikes. This led to the warm-up and retry-logging tasks.
+  - The Opus plan is `docs/plans/phase6-observability-eval.md`. The user chose Gemma 4 31B as
+    the judge (§1.10).
+  - Waves 1–2 ran on Sonnet. In wave 3, T9 ran on Sonnet, and T10 and T11 on Haiku to save cost.
+    Each wave was reviewed and the full suite run.
+  - Live runs on day 1: 92 calls (55 flash-lite, 37 Gemma). The agent eval passed 20/20 after
+    fixing a04 (the SQL date rule) and a13 (quotes in the language check).
+  - The Gemma judge needed its own 180 s timeout and a 4096-token output cap.
+  - Full suite: 629 passed. Nothing is committed yet; Phase 6 is ready to commit after approval.

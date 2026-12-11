@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     llm_max_retries: int = Field(default=3, ge=0, le=10)
     # A suggested wait longer than this (usually a used-up daily quota) fails at once.
     llm_max_backoff_seconds: float = Field(default=60.0, gt=0)
+    # Retry backoff bases (Phase 6): 429 rate limits and 5xx server errors.
+    llm_retry_429_base_seconds: float = Field(default=2.0, gt=0, le=60)
+    llm_retry_5xx_base_seconds: float = Field(default=0.5, gt=0, le=60)
+    # Also retry request timeouts (off by default: a timeout may already have cost quota).
+    llm_retry_timeouts: bool = False
 
     # Embeddings. The vector column is sized from embedding_dim, so changing the model
     # means changing the dimension too and re-running ingestion.
@@ -110,6 +115,8 @@ class Settings(BaseSettings):
     # Output caps, including thinking tokens.
     agent_plan_max_tokens: int = Field(default=1024, gt=0, le=65536)
     agent_answer_max_tokens: int = Field(default=2048, gt=0, le=65536)
+    # Pre-load embedder and reranker at API start-up and in scripts (0 LLM calls).
+    agent_warmup: bool = True
 
     # Browser chat client
     api_base_url: str = "http://127.0.0.1:8000"
@@ -119,6 +126,42 @@ class Settings(BaseSettings):
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
+    # Tracing (Phase 6). Never blocks or breaks answers.
+    tracing: Literal["none", "langfuse"] = "none"
+    langfuse_environment: str = Field(default="development", pattern=r"^[a-z0-9_-]{1,40}$")
+    langfuse_timeout_seconds: int = Field(default=3, ge=1, le=30)
+    langfuse_flush_interval_seconds: float = Field(default=2.0, gt=0, le=60)
+    langfuse_shutdown_timeout_seconds: float = Field(default=5.0, ge=0, le=60)
+    # Start-up reachability probe; 0 = no probe.
+    langfuse_probe_timeout_seconds: float = Field(default=0.5, ge=0, le=10)
+    langfuse_sample_rate: float = Field(default=1.0, ge=0, le=1)
+    tracing_capture_content: bool = True
+    tracing_max_field_chars: int = Field(default=20_000, ge=200, le=1_000_000)
+
+    # RAGAS-style judge (Phase 6). Default is Gemma 4 31B via the Gemini API key.
+    eval_judge_model: str = "gemma-4-31b-it"
+    # Gemma accepts no thinking config, so the default is None.
+    eval_judge_thinking_level: Literal["minimal", "low", "medium", "high"] | None = None
+    # Gemma mode: system prompt inlined, no response_schema, JSON parsed from text.
+    eval_judge_compat: bool = True
+    eval_judge_max_tokens: int = Field(default=4096, gt=0, le=65536)  # 2048 truncated JSON on 9 contexts
+    # Gemma judge calls on long evidence can exceed 60 s; the Gemini SDK sends this as the
+    # server deadline, so a short value returns 504 "Deadline expired".
+    eval_judge_timeout_seconds: float = Field(default=180.0, gt=0, le=600)
+    eval_judge_max_calls: int = Field(default=40, ge=1, le=1000)
+    eval_judge_delay_seconds: float = Field(default=4.0, ge=0, le=120)
+    eval_judge_questions: int = Field(default=3, ge=1, le=5)
+    eval_judge_max_claims: int = Field(default=12, ge=1, le=40)
+    eval_judge_cache_dir: Path = PROJECT_ROOT / ".cache" / "judge"
+    eval_runs_dir: Path = PROJECT_ROOT / "eval" / "runs"
+
+    @field_validator("langfuse_environment")
+    @classmethod
+    def _env_not_langfuse_prefixed(cls, v: str) -> str:
+        # Langfuse reserves the "langfuse" prefix; the Rust regex engine has no lookahead.
+        if v.startswith("langfuse"):
+            raise ValueError("langfuse_environment must not start with 'langfuse'")
+        return v
 
     def anthropic_auth_mode(self) -> str | None:
         """Which credential the Anthropic SDK will pick: "api_key", "federation" or None.

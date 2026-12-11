@@ -34,12 +34,15 @@ def test_result_to_dict_json_safe():
         answer="a [S1]",
         status="answered",
         evidence=[ev],
-        calls=[LLMCall(node="plan", model="m", ok=True)],
+        calls=[LLMCall(node="plan", model="m", ok=True, retry_reasons=["http_503"], retry_wait_ms=500.0)],
+        llm_retry_wait_ms=500.0,
         plan=Plan(route="sql", retrieval=RetrievalPlan(review_query="x")).to_dict(),
     )
     d = json.loads(json.dumps(r.to_dict()))
     assert d["evidence"][0]["ref"] == "S1"
     assert d["calls"][0]["node"] == "plan"
+    assert d["calls"][0]["retry_reasons"] == ["http_503"]
+    assert d["llm_retry_wait_ms"] == 500.0
     assert r.contexts() == ["rows"]
 
 

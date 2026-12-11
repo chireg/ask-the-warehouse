@@ -28,6 +28,7 @@ from warehouse_agent.agent.types import (
 from warehouse_agent.config import Settings, get_settings
 from warehouse_agent.llm import LLM, get_llm
 
+_WARMUP_QUERY = "entrega atrasada"
 _CATEGORY_SQL = "SELECT product_category_name_english FROM category_translation ORDER BY 1"
 
 
@@ -63,6 +64,7 @@ class Agent:
         *,
         llm: LLM | None = None,
         tracer: Tracer | None = None,
+        trace_tags: Sequence[str] = (),
     ) -> Agent:
         from warehouse_agent.documents import knowledge_documents
         from warehouse_agent.sql.context import disk_source, retriever_source
@@ -104,6 +106,20 @@ class Agent:
         except Exception as e:
             warnings.append(f"could not load knowledge sections: {e}")
 
+        owned: list = [retriever, sql]
+        if tracer is None and s.tracing == "langfuse":
+            try:
+                from warehouse_agent.agent.langfuse_tracer import build_tracer
+
+                tracer = build_tracer(s, tags=tuple(trace_tags))
+                if tracer is None:
+                    warnings.append("tracing unavailable: see log (keys missing or Langfuse unreachable)")
+            except Exception as e:
+                tracer = None
+                warnings.append(f"tracing unavailable: {type(e).__name__}: {e}"[:300])
+            if tracer is not None:
+                owned.append(tracer)  # closed last, so earlier closes can still trace
+
         return cls(
             llm,
             sql,
@@ -113,8 +129,23 @@ class Agent:
             knowledge_sections=sections,
             tracer=tracer,
             warnings=warnings,
-            owned=[retriever, sql],
+            owned=owned,
         )
+
+    def warmup(self) -> dict:
+        """Load embedder + reranker and touch Postgres with one search. 0 LLM calls; never raises."""
+        t0 = time.perf_counter()
+        error: str | None = None
+        if self.retriever is None:
+            error = "retrieval unavailable"
+        else:
+            try:
+                from warehouse_agent.retrieval.types import Filters
+
+                self.retriever.search(_WARMUP_QUERY, k=1, filters=Filters(source="review"), rerank=True)
+            except Exception as e:
+                error = f"{type(e).__name__}: {e}"[:300]
+        return {"ok": error is None, "ms": (time.perf_counter() - t0) * 1000, "error": error, "llm_calls": 0}
 
     # -- helpers --------------------------------------------------------------------------
 
@@ -247,17 +278,37 @@ class Agent:
         )
 
     def plan_only(
-        self, question: str, history: Sequence[Turn] = ()
+        self, question: str, history: Sequence[Turn] = (), *, tracer: Tracer | None = None
     ) -> tuple[Plan | None, list[LLMCall], list[str]]:
         """One planner call, no tools. For cheap routing evals."""
         run_id = uuid.uuid4().hex
-        budget = CallBudget(1, run_id=run_id, tracer=self.tracer)
-        ctx = self._context(budget, run_id, self.tracer)
+        tr = safe_tracer(tracer) if tracer is not None else self.tracer
+        budget = CallBudget(1, run_id=run_id, tracer=tr)
+        ctx = self._context(budget, run_id, tr)
+        tr.start_run(
+            run_id,
+            question,
+            {"mode": "plan_only", "max_llm_calls": 1, "history": len(history)},
+        )
         state = {"question": question.strip(), "history": self._clean_history(history)}
         out = plan_node(state, ctx)  # type: ignore[arg-type]
         warnings = [*self.warnings, *out.get("warnings", [])]
         if out.get("error"):
             warnings.append(f"planner failed: {out['error']}")
+        plan = out.get("plan")
+        try:
+            tr.end_run(
+                run_id,
+                {
+                    "plan": plan.to_dict() if plan else None,
+                    "warnings": warnings,
+                    "status": "planned" if plan else "error",
+                    "route": plan.route if plan else None,
+                    "llm_calls": len(budget.calls),
+                },
+            )
+        except Exception:
+            pass
         return out.get("plan"), list(budget.calls), warnings
 
     def close(self) -> None:

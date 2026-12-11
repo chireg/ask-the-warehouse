@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -23,20 +24,37 @@ from warehouse_agent.config import Settings, get_settings
 
 JSONSchema = dict[str, Any]
 
+logger = logging.getLogger(__name__)
+
 _ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
 class LLMError(RuntimeError):
-    """A failed LLM call. `kind` says why, so callers can decide whether to retry."""
+    """A failed LLM call. `kind` says why, so callers can decide whether to retry.
+
+    `retries`, `retry_reasons` and `retry_wait_ms` describe the retries that happened
+    before the final failure, so they are not lost.
+    """
 
     def __init__(
         self,
         kind: Literal["rate_limit", "auth", "refusal", "bad_output", "api", "config", "budget"],
         message: str,
+        *,
+        retries: int = 0,
+        retry_reasons: Sequence[str] = (),
+        retry_wait_ms: float = 0.0,
     ):
         super().__init__(f"{kind}: {message}")
         self.kind = kind
         self.message = message
+        self.retries = retries
+        self.retry_reasons = tuple(retry_reasons)
+        self.retry_wait_ms = retry_wait_ms
+
+
+# "http_429" | "http_500" | "http_503" | "http_504" | "http_529" | "timeout" | "connection"
+RetryReason = str
 
 
 @dataclass(frozen=True)
@@ -46,8 +64,10 @@ class LLMResponse:
     model: str
     input_tokens: int | None = None
     output_tokens: int | None = None  # includes thinking tokens where reported
-    # Retries done by our loop (429/5xx). Anthropic SDK-internal retries are not visible.
+    # Retries done by our loop (429/5xx/connection), with their reasons and total wait.
     retries: int = 0
+    retry_reasons: tuple[str, ...] = ()
+    retry_wait_ms: float = 0.0
 
 
 class LLM(Protocol):
@@ -63,16 +83,51 @@ class LLM(Protocol):
     ) -> LLMResponse: ...
 
 
-def _parse_json(text: str) -> dict | None:
+def _parse_json(text: str, *, tolerant: bool = False) -> dict | None:
     try:
         data = json.loads(text)
     except (ValueError, TypeError):
-        return None
+        if not tolerant:
+            return None
+        data = _extract_json_object(text)
     return data if isinstance(data, dict) else None
 
 
-def _retry_delay(exc: Any, attempt: int, max_backoff: float) -> float:
-    """Server-suggested wait (RetryInfo.retryDelay, e.g. "37s"), else exponential backoff."""
+def _extract_json_object(text: str) -> dict | None:
+    """Strip ```json fences and take the first balanced {...} object, if it parses."""
+    if not isinstance(text, str):
+        return None
+    text = re.sub(r"```(?:json)?", "", text, flags=re.IGNORECASE)
+    start = text.find("{")
+    while start != -1:
+        depth, in_str, esc = 0, False, False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    try:
+                        data = json.loads(text[start : i + 1])
+                    except ValueError:
+                        break
+                    return data if isinstance(data, dict) else None
+        start = text.find("{", start + 1)
+    return None
+
+
+def _retry_delay(exc: Any, attempt: int, max_backoff: float, base: float = 2.0) -> float:
+    """Server-suggested wait (RetryInfo.retryDelay, e.g. "37s"), else base*2**attempt."""
     details = getattr(exc, "details", None)
     if isinstance(details, dict):
         details = details.get("error", {}).get("details", [])
@@ -81,7 +136,51 @@ def _retry_delay(exc: Any, attempt: int, max_backoff: float) -> float:
             m = re.fullmatch(r"\s*([\d.]+)s\s*", str(item.get("retryDelay", "")))
             if m:
                 return float(m.group(1))
-    return float(min(2**attempt, max_backoff))
+    return float(min(base * 2**attempt, max_backoff))
+
+
+def _classify_transport(exc: BaseException) -> str | None:
+    """httpx/httpcore connect errors -> "connection"; timeouts -> "timeout"; else None."""
+    if type(exc).__module__.split(".")[0] not in ("httpx", "httpx2", "httpcore"):
+        return None
+    names = {c.__name__ for c in type(exc).__mro__}
+    if names & {"ConnectError", "ConnectTimeout"}:
+        return "connection"
+    if names & {"TimeoutException", "ReadTimeout", "WriteTimeout", "PoolTimeout"}:
+        return "timeout"
+    return None
+
+
+class _Retries:
+    """Bookkeeping for one call's retry loop."""
+
+    def __init__(self, provider: str, model: str, max_retries: int, sleep):
+        self.provider, self.model = provider, model
+        self.max_retries = max_retries
+        self._sleep = sleep
+        self.reasons: list[str] = []
+        self.wait_ms = 0.0
+
+    @property
+    def count(self) -> int:
+        return len(self.reasons)
+
+    def can_retry(self, delay: float, max_backoff: float) -> bool:
+        return self.count < self.max_retries and delay <= max_backoff
+
+    def wait(self, reason: str, delay: float) -> None:
+        self.reasons.append(reason)
+        self.wait_ms += delay * 1000
+        logger.info(
+            "LLM retry %d/%d provider=%s model=%s reason=%s wait=%.2fs",
+            self.count, self.max_retries, self.provider, self.model, reason, delay,
+        )  # fmt: skip
+        self._sleep(delay)
+
+    def error(self, kind, message: str) -> LLMError:
+        return LLMError(
+            kind, message, retries=self.count, retry_reasons=self.reasons, retry_wait_ms=self.wait_ms
+        )
 
 
 class GeminiLLM:
@@ -95,6 +194,10 @@ class GeminiLLM:
         timeout_seconds: float = 60.0,
         max_retries: int = 3,
         max_backoff_seconds: float = 60.0,
+        retry_429_base_seconds: float = 2.0,
+        retry_5xx_base_seconds: float = 0.5,
+        retry_timeouts: bool = False,
+        compat: bool = False,
         client=None,
         sleep: Callable[[float], None] = time.sleep,
     ):
@@ -106,6 +209,11 @@ class GeminiLLM:
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
         self.max_backoff_seconds = max_backoff_seconds
+        self.retry_429_base_seconds = retry_429_base_seconds
+        self.retry_5xx_base_seconds = retry_5xx_base_seconds
+        self.retry_timeouts = retry_timeouts
+        # compat: for models (Gemma) that reject system_instruction, JSON mode and thinking.
+        self.compat = compat
         self._injected_client = client
         self._sleep = sleep
 
@@ -136,22 +244,34 @@ class GeminiLLM:
 
         client = self.client  # raises LLMError("config") before any call
         # No temperature: Google advises keeping the default for Gemini 3 models.
-        config = types.GenerateContentConfig(
-            system_instruction=system,
-            max_output_tokens=max_tokens or self.max_output_tokens,
-            thinking_config=(
-                types.ThinkingConfig(thinking_level=self.thinking_level)
-                if self.thinking_level
-                else None
-            ),
-            response_mime_type="application/json" if schema else None,
-            response_json_schema=schema,
-        )
-        retries = 0
+        contents = prompt
+        if self.compat:
+            contents = f"<instructions>\n{system}\n</instructions>\n\n{prompt}"
+            if schema:
+                contents += (
+                    "\n\nReply with only a JSON object that matches this JSON schema: "
+                    f"{json.dumps(schema)}"
+                )
+            config = types.GenerateContentConfig(
+                max_output_tokens=max_tokens or self.max_output_tokens
+            )
+        else:
+            config = types.GenerateContentConfig(
+                system_instruction=system,
+                max_output_tokens=max_tokens or self.max_output_tokens,
+                thinking_config=(
+                    types.ThinkingConfig(thinking_level=self.thinking_level)
+                    if self.thinking_level
+                    else None
+                ),
+                response_mime_type="application/json" if schema else None,
+                response_json_schema=schema,
+            )
+        rt = _Retries("gemini", self.model, self.max_retries, self._sleep)
         while True:
             try:
                 resp = client.models.generate_content(
-                    model=self.model, contents=prompt, config=config
+                    model=self.model, contents=contents, config=config
                 )
                 break
             except errors.APIError as e:
@@ -161,20 +281,31 @@ class GeminiLLM:
                     raise LLMError("auth", f"{code} {msg}") from e
                 if code in (429, 500, 503, 504):
                     kind = "rate_limit" if code == 429 else "api"
-                    delay = _retry_delay(e, retries, self.max_backoff_seconds)
+                    base = (
+                        self.retry_429_base_seconds if code == 429 else self.retry_5xx_base_seconds
+                    )
+                    delay = _retry_delay(e, rt.count, self.max_backoff_seconds, base)
                     # A long suggested wait usually means the daily quota is gone.
-                    if delay > self.max_backoff_seconds or retries >= self.max_retries:
-                        raise LLMError(kind, f"{code} {msg}") from e
-                    self._sleep(delay)
-                    retries += 1
+                    if not rt.can_retry(delay, self.max_backoff_seconds):
+                        raise rt.error(kind, f"{code} {msg}") from e
+                    rt.wait(f"http_{code}", delay)
                     continue
-                raise LLMError("api", f"{code} {msg}") from e
+                raise rt.error("api", f"{code} {msg}") from e
             except LLMError:
                 raise
             except Exception as e:  # httpx timeouts / connection errors
-                if type(e).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
-                    raise LLMError("api", f"{type(e).__name__}: {e}") from e
-                raise
+                reason = _classify_transport(e)
+                if reason is None:
+                    if type(e).__module__.split(".")[0] in ("httpx", "httpx2", "httpcore"):
+                        raise rt.error("api", f"{type(e).__name__}: {e}") from e
+                    raise
+                if reason == "timeout" and not self.retry_timeouts:
+                    raise rt.error("api", f"timeout: {type(e).__name__}: {e}") from e
+                delay = _retry_delay(None, rt.count, self.max_backoff_seconds, self.retry_5xx_base_seconds)
+                if not rt.can_retry(delay, self.max_backoff_seconds):
+                    prefix = "timeout: " if reason == "timeout" else ""
+                    raise rt.error("api", f"{prefix}{type(e).__name__}: {e}") from e
+                rt.wait(reason, delay)
 
         text = resp.text or ""
         if not text:
@@ -189,12 +320,26 @@ class GeminiLLM:
             out_tok = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
         return LLMResponse(
             text=text,
-            data=_parse_json(text) if schema else None,
+            data=_parse_json(text, tolerant=self.compat) if schema else None,
             model=self.model,
             input_tokens=in_tok,
             output_tokens=out_tok,
-            retries=retries,
+            retries=rt.count,
+            retry_reasons=tuple(rt.reasons),
+            retry_wait_ms=rt.wait_ms,
         )
+
+
+def _anthropic_delay(exc: Any, attempt: int, max_backoff: float, base: float) -> float:
+    """`retry-after` header (seconds) if present, else base*2**attempt."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    try:
+        value = headers.get("retry-after") if headers is not None else None
+        if value is not None:
+            return max(0.0, float(value))
+    except (TypeError, ValueError):
+        pass
+    return float(min(base * 2**attempt, max_backoff))
 
 
 class AnthropicLLM:
@@ -207,8 +352,13 @@ class AnthropicLLM:
         max_output_tokens: int = 4096,
         timeout_seconds: float = 60.0,
         max_retries: int = 3,
+        max_backoff_seconds: float = 60.0,
+        retry_429_base_seconds: float = 2.0,
+        retry_5xx_base_seconds: float = 0.5,
+        retry_timeouts: bool = False,
         client=None,
         settings: Settings | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.model = model
         self.name = f"anthropic:{model}"
@@ -217,8 +367,13 @@ class AnthropicLLM:
         self.max_output_tokens = max_output_tokens
         self.timeout_seconds = timeout_seconds
         self.max_retries = max_retries
+        self.max_backoff_seconds = max_backoff_seconds
+        self.retry_429_base_seconds = retry_429_base_seconds
+        self.retry_5xx_base_seconds = retry_5xx_base_seconds
+        self.retry_timeouts = retry_timeouts
         self._injected_client = client
         self._settings = settings
+        self._sleep = sleep
 
     @cached_property
     def client(self):
@@ -228,8 +383,8 @@ class AnthropicLLM:
 
         # The SDK reads credentials (WIF or API key) from the process environment.
         (self._settings or get_settings()).export_anthropic_env()
-        # The SDK retries 429 and 5xx itself, honouring retry-after.
-        return anthropic.Anthropic(max_retries=self.max_retries, timeout=self.timeout_seconds)
+        # max_retries=0: our own loop retries, so the reasons are visible.
+        return anthropic.Anthropic(max_retries=0, timeout=self.timeout_seconds)
 
     def complete(
         self,
@@ -253,22 +408,40 @@ class AnthropicLLM:
             messages=[{"role": "user", "content": prompt}],
             output_config=output_config,
         )
-        try:
-            if self.fallbacks:
-                resp = client.beta.messages.create(
-                    **kwargs, betas=[_ANTHROPIC_FALLBACK_BETA], fallbacks="default"
-                )
-            else:
-                resp = client.messages.create(**kwargs)
-        except anthropic.RateLimitError as e:
-            raise LLMError("rate_limit", str(e)) from e
-        except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
-            raise LLMError("auth", str(e)) from e
-        except (anthropic.APIStatusError, anthropic.APIConnectionError) as e:
-            raise LLMError("api", str(e)) from e
+        rt = _Retries("anthropic", self.model, self.max_retries, self._sleep)
+        while True:
+            try:
+                if self.fallbacks:
+                    resp = client.beta.messages.create(
+                        **kwargs, betas=[_ANTHROPIC_FALLBACK_BETA], fallbacks="default"
+                    )
+                else:
+                    resp = client.messages.create(**kwargs)
+                break
+            except (anthropic.AuthenticationError, anthropic.PermissionDeniedError) as e:
+                raise LLMError("auth", str(e)) from e
+            except anthropic.APIStatusError as e:
+                code = e.status_code
+                kind = "rate_limit" if code == 429 else "api"
+                if code not in (429, 500, 503, 504, 529):
+                    raise rt.error(kind, str(e)) from e
+                base = self.retry_429_base_seconds if code == 429 else self.retry_5xx_base_seconds
+                delay = _anthropic_delay(e, rt.count, self.max_backoff_seconds, base)
+                if not rt.can_retry(delay, self.max_backoff_seconds):
+                    raise rt.error(kind, str(e)) from e
+                rt.wait(f"http_{code}", delay)
+            except anthropic.APIConnectionError as e:  # APITimeoutError is a subclass
+                reason = "timeout" if isinstance(e, anthropic.APITimeoutError) else "connection"
+                delay = _retry_delay(None, rt.count, self.max_backoff_seconds, self.retry_5xx_base_seconds)
+                if (reason == "timeout" and not self.retry_timeouts) or not rt.can_retry(
+                    delay, self.max_backoff_seconds
+                ):
+                    prefix = "timeout: " if reason == "timeout" else ""
+                    raise rt.error("api", f"{prefix}{e}") from e
+                rt.wait(reason, delay)
 
         if resp.stop_reason == "refusal":
-            raise LLMError("refusal", "the model refused the request")
+            raise rt.error("refusal", "the model refused the request")
         text = "".join(b.text for b in resp.content if b.type == "text")
         return LLMResponse(
             text=text,
@@ -276,6 +449,9 @@ class AnthropicLLM:
             model=getattr(resp, "model", None) or self.model,
             input_tokens=resp.usage.input_tokens,
             output_tokens=resp.usage.output_tokens,
+            retries=rt.count,
+            retry_reasons=tuple(rt.reasons),
+            retry_wait_ms=rt.wait_ms,
         )
 
 
@@ -320,6 +496,10 @@ def get_llm(settings: Settings | None = None) -> LLM:
             max_output_tokens=s.llm_max_output_tokens,
             timeout_seconds=s.llm_timeout_seconds,
             max_retries=s.llm_max_retries,
+            max_backoff_seconds=s.llm_max_backoff_seconds,
+            retry_429_base_seconds=s.llm_retry_429_base_seconds,
+            retry_5xx_base_seconds=s.llm_retry_5xx_base_seconds,
+            retry_timeouts=s.llm_retry_timeouts,
             settings=s,
         )
     key = s.gemini_api_key.get_secret_value() if s.gemini_api_key else None
@@ -331,4 +511,7 @@ def get_llm(settings: Settings | None = None) -> LLM:
         timeout_seconds=s.llm_timeout_seconds,
         max_retries=s.llm_max_retries,
         max_backoff_seconds=s.llm_max_backoff_seconds,
+        retry_429_base_seconds=s.llm_retry_429_base_seconds,
+        retry_5xx_base_seconds=s.llm_retry_5xx_base_seconds,
+        retry_timeouts=s.llm_retry_timeouts,
     )

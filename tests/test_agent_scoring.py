@@ -12,7 +12,7 @@ from warehouse_agent.agent.scoring import (
     score_route,
     summarize,
 )
-from warehouse_agent.agent.types import AgentResult
+from warehouse_agent.agent.types import AgentResult, LLMCall
 
 GOLDEN = Path(__file__).resolve().parent.parent / "eval" / "agent_golden.jsonl"
 
@@ -117,3 +117,64 @@ def test_summarize():
     assert s["mean_calls"] == 3 and s["max_calls"] == 4
     assert s["total_input_tokens"] == 20 and s["latency_median_s"] == 2.0
     assert summarize([]) == {"n": 0}
+
+
+def test_score_case_retry_fields(cases):
+    calls = [
+        LLMCall(node="plan", model="m", ok=True, retry_reasons=["http_503"], retry_wait_ms=500),
+        LLMCall(node="answer", model="m", ok=True, retry_reasons=["http_429"], retry_wait_ms=2000),
+    ]
+    sc = score_case(cases["a01"], _result("x", calls=calls))
+    assert sc["retry_reasons"] == ["http_503", "http_429"] and sc["retry_wait_ms"] == 2500
+
+
+def test_summarize_retries_by_reason():
+    base = dict(route_exact=True, passed=True, input_tokens=1, output_tokens=1,
+                unknown_refs=0, uncited=False, route_ok=True, llm_calls=2, elapsed_s=1.0)  # fmt: skip
+    scores = [
+        dict(base, retry_reasons=["http_503", "http_429"], retry_wait_ms=2500),
+        dict(base, retry_reasons=["http_503"], retry_wait_ms=500),
+        dict(base),  # route-only score without retry keys
+    ]
+    s = summarize(scores)
+    assert s["retries_by_reason"] == {"http_503": 2, "http_429": 1}
+    assert s["retry_wait_s"] == 3.0
+
+
+def test_reference_optional_field_accepted(cases, tmp_path):
+    p = tmp_path / "ref.jsonl"
+    p.write_text(json.dumps(dict(cases["a01"], reference="About 6.77%.")) + "\n")
+    assert load_cases(p)[0]["reference"] == "About 6.77%."
+
+
+@pytest.mark.parametrize("bad", ["", 5])
+def test_reference_must_be_nonempty_string(cases, tmp_path, bad):
+    p = tmp_path / "ref.jsonl"
+    p.write_text(json.dumps(dict(cases["a01"], reference=bad)) + "\n")
+    with pytest.raises(ValueError):
+        load_cases(p)
+
+
+def test_golden_has_references(cases):
+    assert sum("reference" in c for c in cases.values()) >= 13
+    assert not any("reference" in cases[i] for i in ("a15", "a16", "a18"))
+
+
+def test_language_ignores_quoted_reviews():
+    from warehouse_agent.agent.scoring import detect_language, strip_quotes
+
+    answer = (
+        'Office furniture has the lowest score at 3.49. Customers complain about weak products '
+        '("Produto fraco, de péssima resistência e não recomendo para ninguém") and missing parts '
+        '(“produtos incompletos, faltando peças e não veio o manual”).'
+    )
+    assert detect_language(strip_quotes(answer)) in ("en", "unknown")
+    assert "Produto" not in strip_quotes(answer) and "faltando" not in strip_quotes(answer)
+    assert detect_language('Os clientes dizem que a entrega dos pedidos "chegou tarde" e não foi boa') == "pt"
+
+
+def test_sql_rules_warn_about_timestamp_day_end():
+    from warehouse_agent.sql import context
+
+    src = open(context.__file__, encoding="utf-8").read()
+    assert "ts < '2018-01-01'" in src and "Never write ts <= '2017-12-31'" in src

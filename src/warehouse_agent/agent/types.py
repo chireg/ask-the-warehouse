@@ -83,6 +83,8 @@ class LLMCall:
     input_tokens: int | None = None
     output_tokens: int | None = None
     retries: int = 0
+    retry_reasons: list[str] = field(default_factory=list)
+    retry_wait_ms: float = 0.0
     ms: float = 0.0
     error: str | None = None
 
@@ -142,6 +144,7 @@ class AgentResult:
     error: str | None = None
     llm_calls: int = 0
     llm_retries: int = 0
+    llm_retry_wait_ms: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
     calls: list[LLMCall] = field(default_factory=list)

@@ -19,8 +19,8 @@ over ~100k free-text customer reviews and a set of metric definitions, and it ci
 | LLM             | Gemini (free tier) by default; Claude optional (`LLM_PROVIDER`) |
 | Agent           | LangGraph                                                     |
 | API / UI        | FastAPI + Streamlit                                           |
-| Observability   | Langfuse v3 (self-hosted)                                     |
-| Evaluation      | RAGAS on a golden question set                                |
+| Observability   | Langfuse v3 server (self-hosted) + Python SDK v4 (OpenTelemetry) |
+| Evaluation      | Golden question sets + RAGAS-style judge (Gemma 4 31B)        |
 
 ## Setup
 
@@ -288,6 +288,66 @@ To inspect a case, append `--ids a14 --log /tmp/agent-eval.jsonl` to the full-ev
 command. Each JSON line records the expected values, score, generated SQL, raw rows,
 evidence text, and answer for one completed case.
 
+### Phase 6 re-run and answer quality
+
+On 2026-12-11 the golden set was re-run with tracing on: 3 questions in `p6-subset` and 17 in
+`p6-rest`. It covered every question with warm-up excluded, using `gemini-3.5-flash-lite`.
+
+| Metric | Phase 4 | Phase 6 |
+|---|---:|---:|
+| Questions passed | 19/20 | 18/20, then 20/20 after two fixes (below) |
+| LLM calls | 47 | 47 |
+| Median latency | 7.0 s | 5.0 s |
+| p95 latency | 16.4 s | 12.2 s (max 58.2 s: one 429 rate-limit wait) |
+| Retries by reason | not recorded | `http_503` ×5, `http_429` ×1 |
+
+The two failures, and their fixes:
+- **a04:** the model filtered with `<= '2017-12-31'` on a timestamp and lost the orders placed
+  on 31 December after midnight. The SQL rules now require half-open date ranges, and the
+  re-run passed.
+- **a13:** the English answer quoted Portuguese reviews, which tripped the language check. The
+  check now ignores quoted text.
+
+**Answer quality (RAGAS-style).** `scripts/eval_ragas.py` scores the answers and evidence stored
+in an eval log, so it never re-runs the agent. It uses the RAGAS metric definitions with an
+in-house judge: `ragas` would need about 13 judge calls per question and LangChain, while this
+needs 2 calls.
+
+| Metric | What it measures | Mean | n |
+|---|---|---:|---:|
+| Faithfulness | Share of the answer's claims that the evidence supports | 1.000 | 16 |
+| Answer relevancy | Cosine similarity (local e5) between the question and questions the judge generates from the answer | 0.879 | 16 |
+| Context utilization | Precision of the evidence the answer used, in the order it was given | 0.994 | 16 |
+| Context recall | Share of the reference answer's claims found in the evidence | 1.000 | 13 |
+
+```bash
+uv run python scripts/eval_agent.py --run-name my-run --tracing langfuse   # writes eval/runs/my-run.jsonl
+uv run python scripts/eval_ragas.py --from-log eval/runs/my-run.jsonl --dry-run
+uv run python scripts/eval_ragas.py --from-log eval/runs/my-run.jsonl --push-scores
+```
+
+How the judge works:
+- **Model:** `gemma-4-31b-it`, called through the Gemini API with the same key. Gemma is a
+  different model family from the answer model, which reduces self-preference bias.
+- **Gemma compat mode:** Gemma takes no system prompt and no JSON schema there. The judge puts
+  the instructions inside the prompt and parses the JSON from the reply text.
+- **Cost:** 2 calls per question. Results are cached in `.cache/judge/`, so re-runs and resumes
+  cost nothing. The final run needed 5 new calls and had 27 cache hits.
+- **Langfuse:** `--push-scores` attaches the `ragas_*` scores to each question's trace.
+  `eval_agent` attaches `eval_passed` and the `*_ok` checks.
+- **Skipped questions:** off-topic and unanswerable questions have no evidence, so 16 of 20
+  questions qualify. Recall needs a reference answer, and 13 cases have one.
+
+Limits:
+- 16 samples is a small set.
+- Faithfulness extracts and verifies claims in one call, where RAGAS uses two.
+- The judge is a single LLM run.
+- a11 scores 0 on relevancy because its answer says the docs give no reason. RAGAS treats such
+  an answer as noncommittal.
+- Gemma can take over 60 s per call. The judge has its own `EVAL_JUDGE_TIMEOUT_SECONDS=180`,
+  and its output cap is `EVAL_JUDGE_MAX_TOKENS=4096`; at 2048, the output was cut off on a
+  question with 9 contexts.
+
 ## Browser chat and API
 
 After setup and ingestion, start the API and UI in separate terminals from the repo root.
@@ -317,6 +377,62 @@ to four calls by default, plus transport retries.
 `{"question":"What is GMV?","history":[]}`. Each history item has a `question` and
 an `answer`. The response includes the answer, status, citations, evidence, SQL
 result when available, and model usage. See the [local API docs](http://127.0.0.1:8000/docs).
+
+## Tracing (Langfuse)
+
+Every question can be traced to the self-hosted Langfuse at http://localhost:3000.
+
+```bash
+docker compose up -d                      # Postgres + Langfuse
+# in .env: TRACING=langfuse (the code default is none)
+uv run python scripts/ask.py "What is the late delivery rate?" --tracing langfuse
+```
+
+`ask.py` prints a link to the trace. A trace has:
+
+- **Trace:** one per question. The trace id is the agent's `run_id`, so scores can be attached
+  later from a stored eval log.
+- **Spans:** one per step (`plan`, `sql`, `retrieve`, `answer`, `check`, `finish`), typed as
+  chain, tool, retriever and guardrail. Each span carries a `detail` field: the plan, the SQL
+  text and row count, the retrieval queries and citations, and the check results.
+- **Generations:** one per LLM call, with the model, token usage, latency, and the retry count,
+  reasons and wait time.
+- **Tags:** `agent`, plus `cli`, `api` or `eval`, plus `route:<route>` and `status:<status>`.
+  Eval runs also add `case:<id>`, and the run name is the session.
+
+Tracing never slows down or breaks an answer:
+- A 0.5 s probe runs at startup. If Langfuse is down, tracing turns off with one warning.
+- Spans are exported in the background, and flush and shutdown are bounded.
+- Every tracer error is swallowed and logged.
+- With Langfuse stopped, an answer took 1.4 s and the process exited 2 s after starting.
+
+Set `TRACING_CAPTURE_CONTENT=false` to send sizes only, without prompts, answers or review text.
+The trace data stays on the local Langfuse.
+
+## Latency
+
+A profile of three questions (2026-12-11) showed:
+- The slow first question came from loading the models: the first search took 9.3 s, while a
+  warm search takes 160 ms.
+- Warm Gemini calls take about 1.1 s each.
+- The remaining spikes came from transport retries.
+
+Two changes followed:
+
+- **Warm-up** (`AGENT_WARMUP=true`):
+  - At startup, the API loads the embedder and the reranker in the background with zero LLM
+    calls.
+  - `GET /health` reports `warmup` (`pending`, `done`, `failed` or `disabled`) and `warmup_ms`.
+  - `ask.py` and `eval_agent.py` take `--warmup/--no-warmup`, and report warm-up time apart
+    from question latency.
+- **Retry reasons:**
+  - Each retry records its reason (`http_429`, `http_503`, `timeout`, `connection` and so on)
+    and how long it waited.
+  - Retries are logged at INFO, shown in eval summaries, and attached to Langfuse generations.
+  - Server errors (5xx) back off from 0.5 s and rate limits (429) from 2 s, unless the server
+    suggests a delay.
+  - Read timeouts are not retried (`LLM_RETRY_429_BASE_SECONDS`, `LLM_RETRY_5XX_BASE_SECONDS`,
+    `LLM_RETRY_TIMEOUTS`).
 
 ## Project layout
 
@@ -350,5 +466,5 @@ before and after changes; the suite makes zero live model calls.
 - [x] Phase 3: text-to-SQL tool with guardrails
 - [x] Phase 4: LangGraph agent
 - [x] Phase 5: FastAPI + Streamlit UI
-- [ ] Phase 6: Langfuse tracing + RAGAS evaluation (in progress: planning)
+- [x] Phase 6: Langfuse tracing + RAGAS-style evaluation, warm-up and retry logging
 - [ ] Phase 7: architecture, design decisions, results

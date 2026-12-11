@@ -107,11 +107,72 @@ def _summary(d: dict) -> dict:
     return out
 
 
+def _detail(name: str, state: AgentState, out: dict) -> dict:
+    """JSON-safe tool detail for tracing. No row values, no review text."""
+    try:
+        if name == "plan":
+            plan = out.get("plan")
+            return plan.to_dict() if plan else {}
+        if name == "sql":
+            res = out.get("sql_result")
+            if res is None:
+                return {}
+            return {
+                "sql": res.sql,
+                "ok": res.ok,
+                "error_kind": res.error_kind,
+                "error": (res.error or "")[:200] or None,
+                "columns": list(res.columns),
+                "row_count": res.row_count,
+                "truncated": res.truncated,
+                "attempts": res.attempts,
+                "llm_calls": res.llm_calls,
+                "citation": res.citation(),
+                "notes": (res.notes or "")[:200] or None,
+            }
+        if name == "retrieve":
+            rp = out.get("retrieval_plan") or state.get("retrieval_plan")
+            if rp is None:
+                return {}
+            return {
+                "knowledge_query": rp.knowledge_query,
+                "review_query": rp.review_query,
+                "filters": rp.review_filter_kwargs(),
+                "bind_from_sql": rp.bind_from_sql,
+                "knowledge": [h.citation() for h in out.get("knowledge_hits", [])],
+                "reviews": [
+                    {"citation": h.citation(), "score": getattr(h, "score", None)}
+                    for h in out.get("review_hits", [])
+                ],
+            }
+        if name == "answer":
+            return {
+                "answer_source": out.get("answer_source"),
+                "insufficient": bool(out.get("insufficient", False)),
+                "evidence_refs": [e.ref for e in out.get("evidence", [])],
+            }
+        if name == "check":
+            rep = out.get("report")
+            if rep is None:
+                return {}
+            return {
+                "unknown_refs": list(rep.unknown_refs),
+                "uncited": rep.uncited,
+                "unsupported_numbers": list(rep.unsupported_numbers),
+            }
+        if name == "finish":
+            return {"status": out.get("status") or state.get("status")}
+        return {}
+    except Exception as e:
+        return {"detail_error": type(e).__name__}
+
+
 def _traced(name: str, fn: Callable[[AgentState, RunContext], dict]):
     """Time a node, emit a tracer event and turn any exception into a recorded failure."""
 
     def run(state: AgentState, runtime: Runtime[RunContext]) -> dict:
         ctx = runtime.context
+        safe_tracer(ctx.tracer).node_start(ctx.run_id, name)
         start = time.perf_counter()
         error: str | None = None
         try:
@@ -124,7 +185,7 @@ def _traced(name: str, fn: Callable[[AgentState, RunContext], dict]):
             ctx.run_id,
             name,
             _summary({k: state.get(k) for k in ("question", "status") if k in state}),
-            _summary(out),
+            {**_summary(out), "detail": _detail(name, state, out)},
             ms,
             error,
         )

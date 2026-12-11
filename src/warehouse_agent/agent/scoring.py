@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 import statistics
+from collections import Counter
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -20,7 +21,7 @@ CASE_FIELDS = {
     "id", "question", "history", "routes", "statuses", "lang", "cite_kinds",
     "cite_contains", "numbers", "keywords", "forbid",
 }  # fmt: skip
-_OPTIONAL_FIELDS = {"max_calls"}
+_OPTIONAL_FIELDS = {"max_calls", "reference"}
 
 _ROUTES = set(get_args(Route))
 _STATUSES = set(get_args(Status))
@@ -74,8 +75,20 @@ def load_cases(path: Path) -> list[dict]:
             raise ValueError(f"{cid}: keywords must be a list of non-empty lists")
         if not all(isinstance(h, dict) and {"question", "answer"} <= h.keys() for h in case["history"]):
             raise ValueError(f"{cid}: history items need question and answer")
+        if "reference" in case:
+            ref = case["reference"]
+            if not isinstance(ref, str) or not ref.strip() or len(ref) > 1000:
+                raise ValueError(f"{cid}: reference must be a non-empty string of at most 1000 characters")
         cases.append(case)
     return cases
+
+
+_QUOTED = re.compile(r'"[^"\n]*"|“[^”\n]*”|«[^»\n]*»')
+
+
+def strip_quotes(text: str) -> str:
+    """Remove quoted spans ("...", “...”, «...») so quoted reviews don't sway language detection."""
+    return _QUOTED.sub(" ", text)
 
 
 def detect_language(text: str) -> Literal["pt", "en", "unknown"]:
@@ -127,7 +140,9 @@ def score_case(case: dict, result: AgentResult) -> dict:
     kw_ok = keywords_ok(plain, case["keywords"])
     forbid_ok = not any(f in answer for f in case["forbid"])
 
-    detected = detect_language(plain)
+    # Quoted review excerpts are in the review's language (usually Portuguese); judge the
+    # answer's own language without them.
+    detected = detect_language(strip_quotes(plain))
     language_ok = detected in (case["lang"], "unknown")
     max_calls = case.get("max_calls")
     calls_ok = max_calls is None or result.llm_calls <= max_calls
@@ -150,6 +165,8 @@ def score_case(case: dict, result: AgentResult) -> dict:
         "input_tokens": result.input_tokens,
         "output_tokens": result.output_tokens,
         "elapsed_s": result.elapsed_ms / 1000.0,
+        "retry_reasons": [r for c in result.calls for r in c.retry_reasons],
+        "retry_wait_ms": sum(c.retry_wait_ms for c in result.calls),
     }
     score["passed"] = all(
         score[k]
@@ -170,6 +187,7 @@ def summarize(scores: list[dict]) -> dict:
         return {"n": 0}
     calls = [s["llm_calls"] for s in scores]
     lat = [s["elapsed_s"] for s in scores]
+    by_reason = Counter(r for s in scores for r in s.get("retry_reasons", []))
     return {
         "n": n,
         "route_accuracy": sum(s["route_ok"] for s in scores) / n,
@@ -183,4 +201,6 @@ def summarize(scores: list[dict]) -> dict:
         "uncited_share": sum(bool(s["uncited"]) for s in scores) / n,
         "latency_median_s": statistics.median(lat),
         "latency_p95_s": _p95(lat),
+        "retries_by_reason": dict(by_reason),
+        "retry_wait_s": sum(s.get("retry_wait_ms", 0.0) for s in scores) / 1000.0,
     }

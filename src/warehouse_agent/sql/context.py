@@ -126,6 +126,9 @@ Rules:
   metric and add LIMIT; for trends, order by time.
 - Return ratios and shares as fractions between 0 and 1, not percentages. Do not round.
 - Prefer plain SQL that DuckDB accepts: date_trunc, date_diff, year(), CAST(x AS DATE), median().
+- Timestamp columns hold a time of day. To filter a calendar period use a half-open range
+  (ts >= '2017-01-01' AND ts < '2018-01-01') or year(ts) = 2017. Never write ts <= '2017-12-31':
+  it drops everything after midnight on the last day.
 - If the question cannot be answered from these tables (for example it asks about review text,
   product names or anything outside the data), return "sql": "" and say why in notes.
 - In notes, state in one or two sentences which definition and filters you used.

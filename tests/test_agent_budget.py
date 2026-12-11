@@ -67,7 +67,8 @@ def test_tokens_and_retries():
     b = CallBudget(4)
     b.wrap(_Inner(), "plan").complete("s", "p")
     assert b.totals() == {
-        "llm_calls": 1, "llm_retries": 2, "input_tokens": 10, "output_tokens": 5
+        "llm_calls": 1, "llm_retries": 2, "llm_retry_wait_ms": 0.0,
+        "input_tokens": 10, "output_tokens": 5,
     }
     assert b.calls[0].node == "plan"
     assert b.calls[0].model == "m"
@@ -103,3 +104,48 @@ def test_raising_tracer_does_not_break_complete():
     # Unwrapped tracer is also made safe by the budget itself.
     b2 = CallBudget(2, tracer=Boom())
     assert b2.wrap(FakeLLM([{"a": 1}]), "plan").complete("s", "p").data == {"a": 1}
+
+
+def test_budget_records_retry_reasons():
+    class Inner:
+        name = "inner"
+
+        def complete(self, system, prompt, *, schema=None, max_tokens=None):
+            return LLMResponse(
+                text="{}", data={}, model="m", retries=2,
+                retry_reasons=("http_503", "http_503"), retry_wait_ms=1500,
+            )  # fmt: skip
+
+    b = CallBudget(4)
+    b.wrap(Inner(), "plan").complete("s", "p")
+    assert b.calls[0].retry_reasons == ["http_503", "http_503"]
+    assert b.calls[0].retry_wait_ms == 1500
+    assert b.totals()["llm_retry_wait_ms"] == 1500
+
+
+def test_budget_failed_call_keeps_retry_reasons():
+    err = LLMError("api", "x", retries=1, retry_reasons=["http_503"], retry_wait_ms=500)
+    b = CallBudget(4)
+    with pytest.raises(LLMError):
+        b.wrap(FakeLLM([err]), "plan").complete("s", "p")
+    c = b.calls[0]
+    assert (c.retries, c.retry_reasons, c.retry_wait_ms) == (1, ["http_503"], 500)
+    assert b.totals()["llm_retries"] == 1
+
+
+def test_llm_start_precedes_llm_call():
+    rec = RecordingTracer()
+    b = CallBudget(3, run_id="r1", tracer=rec)
+    b.wrap(FakeLLM([{"a": 1}]), "plan").complete("s", "p")
+    with pytest.raises(LLMError):
+        b.wrap(FakeLLM([LLMError("api", "x")]), "answer").complete("s", "p")
+    assert [k for k, _ in rec.events] == ["llm_start", "llm_call", "llm_start", "llm_call"]
+    assert rec.events[0][1]["node"] == "plan" and rec.events[2][1]["node"] == "answer"
+
+
+def test_refused_call_emits_nothing():
+    rec = RecordingTracer()
+    b = CallBudget(1, tracer=rec)
+    with pytest.raises(LLMError):
+        b.wrap(FakeLLM([{"a": 1}]), "sql", reserve=1).complete("s", "p")
+    assert rec.events == []

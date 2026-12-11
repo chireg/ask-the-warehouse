@@ -343,3 +343,89 @@ def test_bind_state():
     agent.ask("q")
     assert [c for c in rt.calls if c[2].source == "review"][0][2].customer_state == "AL"
 
+
+
+SQL_SCRIPT = [
+    plan_json("sql", sql_question="q"),
+    {"sql": "SELECT count(*) AS n FROM orders", "notes": "d"},
+    ans("3 [S1]"),
+]
+
+
+def test_tracer_event_sequence_sql_route(real_sql):
+    tr = RecordingTracer()
+    _, agent = mk(SQL_SCRIPT, real_sql)
+    agent.ask("q", tracer=tr)
+    seq = []
+    for k, e in tr.events:
+        seq.append(f"{k}({e['name']})" if k in ("node_start", "node") else k)
+    assert seq == [
+        "start_run", "node_start(plan)", "llm_start", "llm_call", "node(plan)",
+        "node_start(sql)", "llm_start", "llm_call", "node(sql)",
+        "node_start(answer)", "llm_start", "llm_call", "node(answer)",
+        "node_start(check)", "node(check)", "node_start(finish)", "node(finish)", "end_run",
+    ]
+
+
+def _node_events(tr):
+    return {e["name"]: e for k, e in tr.events if k == "node"}
+
+
+def test_sql_detail(real_sql):
+    tr = RecordingTracer()
+    _, agent = mk(SQL_SCRIPT, real_sql)
+    agent.ask("q", tracer=tr)
+    d = _node_events(tr)["sql"]["output"]["detail"]
+    assert d["sql"].startswith("SELECT") and d["ok"] is True
+    assert d["row_count"] == 1 and d["columns"] == ["n"]
+    assert d["citation"].startswith("sql:")
+    assert set(d) == {
+        "sql", "ok", "error_kind", "error", "columns", "row_count", "truncated",
+        "attempts", "llm_calls", "citation", "notes",
+    }
+
+
+def test_retrieve_detail():
+    secret = "UNIQUE_REVIEW_BODY_TEXT"
+    rt = FakeRetriever(
+        knowledge=[make_doc("metrics.md", "Late delivery rate", "Late = after estimate")],
+        reviews=[make_review(1, secret), make_review(2, secret)],
+    )
+    tr = RecordingTracer()
+    _, agent = mk(
+        [
+            plan_json("retrieval", review_query="entrega atrasada", max_score=2,
+                      knowledge_query="late delivery"),
+            ans("Late [K1]; [R1]."),
+        ],
+        None,
+        rt,
+    )
+    agent.ask("why late?", tracer=tr)
+    ev = _node_events(tr)["retrieve"]
+    d = ev["output"]["detail"]
+    assert d["knowledge_query"] == "late delivery" and d["review_query"] == "entrega atrasada"
+    assert d["filters"] == {"max_score": 2}
+    assert d["knowledge"] == ["knowledge:metrics.md#Late delivery rate"]
+    assert [r["citation"] for r in d["reviews"]] == ["review:r1:o1", "review:r2:o2"]
+    assert all("score" in r for r in d["reviews"])
+    assert secret not in json.dumps(ev)
+
+
+def test_detail_is_json_safe(real_sql):
+    tr = RecordingTracer()
+    _, agent = mk(SQL_SCRIPT, real_sql)
+    agent.ask("q", tracer=tr)
+    nodes_ = [e for k, e in tr.events if k == "node"]
+    assert len(nodes_) == 5
+    for e in nodes_:
+        json.dumps(e)
+        assert "detail" in e["output"] and "detail_error" not in e["output"]["detail"]
+    details = _node_events(tr)
+    assert set(details["check"]["output"]["detail"]) == {
+        "unknown_refs", "uncited", "unsupported_numbers"
+    }
+    assert set(details["answer"]["output"]["detail"]) == {
+        "answer_source", "insufficient", "evidence_refs"
+    }
+    assert details["finish"]["output"]["detail"] == {"status": "answered"}

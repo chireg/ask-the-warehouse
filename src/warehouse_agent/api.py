@@ -42,6 +42,8 @@ class AskRequest(BaseModel):
 class AgentLike(Protocol):
     def ask(self, question: str, history: Sequence[Turn]) -> AgentResult: ...
 
+    # Optional: `warmup() -> dict` is called via getattr when present.
+
     def close(self) -> None: ...
 
 
@@ -53,6 +55,28 @@ def create_app(
     config = settings if settings is not None else get_settings()
     agent: AgentLike | None = None
     lock = threading.Lock()
+    warm: dict = {"status": "disabled", "ms": None, "error": None}
+    warm_thread: threading.Thread | None = None
+
+    def _warm() -> None:
+        nonlocal agent
+        try:
+            with lock:
+                if agent is None:
+                    agent = build_agent()
+                fn = getattr(agent, "warmup", None)
+                outcome = fn() if callable(fn) else {"ok": True, "ms": 0.0}
+            warm["ms"] = outcome.get("ms")
+            if outcome.get("ok"):
+                warm["status"] = "done"
+            else:
+                warm["error"] = outcome.get("error")
+                warm["status"] = "failed"
+                logger.warning("Agent warm-up failed: %s", warm["error"])
+        except Exception as e:
+            logger.exception("Agent warm-up failed")
+            warm["error"] = f"{type(e).__name__}: {e}"[:300]
+            warm["status"] = "failed"
 
     def build_agent() -> AgentLike:
         if agent_factory is not None:
@@ -60,7 +84,7 @@ def create_app(
 
         from warehouse_agent.agent import Agent
 
-        return Agent.from_settings(config)
+        return Agent.from_settings(config, trace_tags=("api",))
 
     def close_agent() -> None:
         nonlocal agent
@@ -73,16 +97,23 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        nonlocal warm_thread
+        if config.agent_warmup:
+            warm["status"] = "pending"
+            warm_thread = threading.Thread(target=_warm, daemon=True, name="agent-warmup")
+            warm_thread.start()
         try:
             yield
         finally:
+            if warm_thread is not None:
+                await run_in_threadpool(warm_thread.join, 1.0)
             await run_in_threadpool(close_agent)
 
     app = FastAPI(title="Ask the Data Warehouse", lifespan=lifespan)
 
     @app.get("/health")
     async def health() -> dict:
-        return {"status": "ok"}
+        return {"status": "ok", "warmup": warm["status"], "warmup_ms": warm["ms"]}
 
     @app.post("/ask")
     def ask(request: AskRequest) -> dict:

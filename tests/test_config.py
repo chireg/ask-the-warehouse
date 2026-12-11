@@ -188,3 +188,70 @@ def test_agent_defaults():
 def test_agent_bounds(kw):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **kw)
+
+
+def test_phase6_defaults():
+    s = make()
+    assert s.tracing == "none"
+    assert s.agent_warmup is True
+    assert s.llm_retry_429_base_seconds == 2.0
+    assert s.llm_retry_5xx_base_seconds == 0.5
+    assert s.llm_retry_timeouts is False
+    assert s.langfuse_environment == "development"
+    assert s.langfuse_timeout_seconds == 3
+    assert s.langfuse_flush_interval_seconds == 2.0
+    assert s.langfuse_shutdown_timeout_seconds == 5.0
+    assert s.langfuse_probe_timeout_seconds == 0.5
+    assert s.langfuse_sample_rate == 1.0
+    assert s.tracing_capture_content is True
+    assert s.tracing_max_field_chars == 20_000
+    assert s.eval_judge_model == "gemma-4-31b-it"
+    assert s.eval_judge_thinking_level is None
+    assert s.eval_judge_compat is True
+    assert s.eval_judge_max_tokens == 4096
+    assert s.eval_judge_timeout_seconds == 180.0
+    assert s.eval_judge_max_calls == 40
+    assert s.eval_judge_delay_seconds == 4.0
+    assert s.eval_judge_questions == 3
+    assert s.eval_judge_max_claims == 12
+    assert s.eval_judge_cache_dir == PROJECT_ROOT / ".cache" / "judge"
+    assert s.eval_runs_dir == PROJECT_ROOT / "eval" / "runs"
+
+
+@pytest.mark.parametrize("bad", ["langfuse-x", "Prod", "UPPER", ""])
+def test_langfuse_environment_rejects_bad_values(bad):
+    with pytest.raises(ValidationError):
+        make(langfuse_environment=bad)
+
+
+def test_sample_rate_bounds():
+    with pytest.raises(ValidationError):
+        make(langfuse_sample_rate=1.5)
+
+
+def test_judge_bounds():
+    with pytest.raises(ValidationError):
+        make(eval_judge_questions=0)
+    with pytest.raises(ValidationError):
+        make(eval_judge_max_claims=41)
+
+
+# Settings that predate the "documented in .env.example" rule.
+_UNDOCUMENTED_LEGACY = {
+    "anthropic_api_key",  # deliberately omitted: an API key outranks WIF
+    "embedding_batch_size",
+    "knowledge_dir",
+    "raw_data_dir",
+}
+
+
+def test_env_example_documents_all_settings():
+    import re
+
+    text = (PROJECT_ROOT / ".env.example").read_text()
+    names = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]*)=", text, flags=re.M))
+    missing = {
+        f.upper() for f in Settings.model_fields if f not in _UNDOCUMENTED_LEGACY
+    } - names
+    assert not missing, f"undocumented in .env.example: {sorted(missing)}"
+    assert {"TRACING", "AGENT_WARMUP", "LLM_RETRY_5XX_BASE_SECONDS"} <= names

@@ -17,3 +17,7 @@ data/*.duckdb.wal
 .DS_Store
 .idea/
 .vscode/
+
+# Phase 6: eval outputs and judge cache
+eval/runs/
+.cache/

@@ -78,6 +78,21 @@ def langfuse() -> str:
     return f"healthy, keys accepted ({health.json().get('version', '?')})"
 
 
+def tracing_status() -> str:
+    s = get_settings()
+    if s.tracing == "none":
+        return "off (TRACING=none)"
+    from warehouse_agent.agent.langfuse_tracer import build_tracer
+
+    tracer = build_tracer(s)
+    if tracer is None:
+        raise RuntimeError("tracing unavailable: keys missing, Langfuse unreachable or SDK setup failed (see log)")
+    try:
+        return f"langfuse \u2192 {s.langfuse_host}, env {s.langfuse_environment}"
+    finally:
+        tracer.close()
+
+
 def anthropic_auth() -> str:
     s = get_settings()
     mode = s.anthropic_auth_mode()
@@ -137,6 +152,7 @@ def main() -> int:
         check("DuckDB warehouse (guarded)", warehouse_sql),
         check("Postgres + pgvector", pgvector),
         check("Langfuse", langfuse),
+        check("Tracing", tracing_status),
         check("Agent graph (no LLM)", agent_graph),
         check(f"{llm_check[0]} (LLM_PROVIDER={s.llm_provider})", llm_check[1]),
     ]

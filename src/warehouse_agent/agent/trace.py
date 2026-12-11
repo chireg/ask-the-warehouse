@@ -18,9 +18,13 @@ log = logging.getLogger(__name__)
 class Tracer(Protocol):
     def start_run(self, run_id: str, question: str, metadata: dict) -> None: ...
 
+    def node_start(self, run_id: str, name: str) -> None: ...
+
     def node(
         self, run_id: str, name: str, input: dict, output: dict, ms: float, error: str | None
     ) -> None: ...
+
+    def llm_start(self, run_id: str, node: str, system: str, prompt: str, model: str) -> None: ...
 
     def llm_call(
         self,
@@ -37,6 +41,12 @@ class Tracer(Protocol):
 
 class NoopTracer:
     def start_run(self, run_id, question, metadata) -> None:
+        pass
+
+    def node_start(self, run_id, name) -> None:
+        pass
+
+    def llm_start(self, run_id, node, system, prompt, model) -> None:
         pass
 
     def node(self, run_id, name, input, output, ms, error) -> None:
@@ -60,6 +70,22 @@ class RecordingTracer:
             ("start_run", {"run_id": run_id, "question": question, "metadata": metadata})
         )
 
+    def node_start(self, run_id, name) -> None:
+        self.events.append(("node_start", {"name": name}))
+
+    def llm_start(self, run_id, node, system, prompt, model) -> None:
+        self.events.append(
+            (
+                "llm_start",
+                {
+                    "node": node,
+                    "model": model,
+                    "system_len": len(system),
+                    "prompt_len": len(prompt),
+                },
+            )
+        )
+
     def node(self, run_id, name, input, output, ms, error) -> None:
         self.events.append(
             ("node", {"name": name, "ms": ms, "error": error, "input": input, "output": output})
@@ -75,6 +101,9 @@ class RecordingTracer:
                     "model": call.model,
                     "system_len": len(system),
                     "prompt_len": len(prompt),
+                    "retries": call.retries,
+                    "retry_reasons": list(call.retry_reasons),
+                    "retry_wait_ms": call.retry_wait_ms,
                 },
             )
         )
@@ -88,13 +117,22 @@ class _SafeTracer:
         self._inner = inner
 
     def _call(self, method: str, *args) -> None:
+        fn = getattr(self._inner, method, None)
+        if fn is None:  # older tracers without the start hooks
+            return
         try:
-            getattr(self._inner, method)(*args)
+            fn(*args)
         except Exception:
             log.warning("tracer.%s failed; ignoring", method, exc_info=True)
 
     def start_run(self, run_id, question, metadata) -> None:
         self._call("start_run", run_id, question, metadata)
+
+    def node_start(self, run_id, name) -> None:
+        self._call("node_start", run_id, name)
+
+    def llm_start(self, run_id, node, system, prompt, model) -> None:
+        self._call("llm_start", run_id, node, system, prompt, model)
 
     def node(self, run_id, name, input, output, ms, error) -> None:
         self._call("node", run_id, name, input, output, ms, error)
