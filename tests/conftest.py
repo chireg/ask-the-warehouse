@@ -1,8 +1,12 @@
 """Shared fixtures: a tiny copy of the Olist CSVs, with the same headers and quirks."""
 
+import os
 from pathlib import Path
 
 import pytest
+
+# Tests must never download models; anything that needs one has to be faked.
+os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 CSVS = {
     "olist_customers_dataset.csv": (

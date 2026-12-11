@@ -126,3 +126,16 @@ def test_llm_provider_rejects_unknown(monkeypatch):
 def test_gemini_key_is_hidden_in_repr(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret")
     assert "gemini-secret" not in repr(make())
+
+
+def test_retrieval_defaults():
+    s = make()
+    assert s.retrieval_mode == "vector"
+    assert s.rrf_k == 60
+    assert s.reranker_model == "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+
+
+def test_retrieval_mode_rejects_unknown(monkeypatch):
+    monkeypatch.setenv("RETRIEVAL_MODE", "foo")
+    with pytest.raises(ValidationError):
+        make()

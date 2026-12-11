@@ -24,8 +24,8 @@ def _ident(name: str) -> str:
     return name
 
 
-def connect(dsn: str) -> psycopg.Connection:
-    conn = psycopg.connect(dsn, autocommit=False)
+def connect(dsn: str, autocommit: bool = False) -> psycopg.Connection:
+    conn = psycopg.connect(dsn, autocommit=autocommit)
     register_vector(conn)
     return conn
 

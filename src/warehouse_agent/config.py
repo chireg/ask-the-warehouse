@@ -48,6 +48,18 @@ class Settings(BaseSettings):
     embedding_dim: int = Field(default=768, gt=0)
     embedding_batch_size: int = Field(default=64, gt=0)
 
+    # Retrieval. Candidate lists are cut to retrieval_candidates per retriever before
+    # fusion; the reranker then rescores the top rerank_top_n fused hits.
+    retrieval_mode: Literal["vector", "bm25", "hybrid"] = "vector"
+    retrieval_candidates: int = Field(default=50, gt=0, le=500)
+    rrf_k: int = Field(default=60, gt=0)
+    vector_ef_search: int = Field(default=100, gt=0, le=1000)
+    rerank_enabled: bool = True
+    reranker_model: str = "cross-encoder/mmarco-mMiniLMv2-L12-H384-v1"
+    rerank_top_n: int = Field(default=50, gt=0, le=500)
+    reranker_max_length: int = Field(default=512, gt=0)
+    reranker_batch_size: int = Field(default=32, gt=0)
+
     # Storage
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
     knowledge_dir: Path = PROJECT_ROOT / "docs" / "knowledge"

@@ -1,0 +1,8 @@
+{"query": "product arrived broken or damaged", "expect_scores": [1, 2], "keywords": ["quebr", "danific", "defeit", "avari", "amassad"]}
+{"query": "my order never arrived", "expect_scores": [1, 2], "keywords": ["nao receb", "nao cheg", "ainda nao", "nunca cheg"]}
+{"query": "I received a different product from the one I ordered", "expect_scores": [1, 2, 3], "keywords": ["errad", "diferente", "outro produto", "troc"]}
+{"query": "only part of my order was delivered, items are missing", "expect_scores": [1, 2, 3], "keywords": ["falt", "apenas", "so veio", "incomplet", "so receb"]}
+{"query": "the seller does not answer my messages", "expect_scores": [1, 2], "keywords": ["respond", "resposta", "contato", "retorno"]}
+{"query": "the product is fake, not original", "expect_scores": [1, 2, 3], "keywords": ["falsific", "original", "replica", "pirat"]}
+{"query": "very fast delivery, arrived before the expected date", "expect_scores": [4, 5], "keywords": ["rapid", "antes do prazo", "antes da data", "chegou antes"]}
+{"query": "excellent quality, I recommend this seller", "expect_scores": [4, 5], "keywords": ["recomend", "otim", "excelente", "qualidade"]}

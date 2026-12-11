@@ -1,0 +1,25 @@
+{"question": "How is gross merchandise value calculated?", "expected": ["metrics.md#GMV (gross merchandise value)"]}
+{"question": "Does revenue include shipping costs?", "expected": ["metrics.md#Total revenue"]}
+{"question": "How do I compute the average basket value per order?", "expected": ["metrics.md#AOV (average order value)"]}
+{"question": "How should I count unique customers?", "expected": ["metrics.md#Number of customers", "data_caveats.md#Customer identity", "data_dictionary.md#customers"]}
+{"question": "What share of buyers come back to purchase again?", "expected": ["metrics.md#Repeat customer rate"]}
+{"question": "How many days does it take for an order to arrive?", "expected": ["metrics.md#Delivery time"]}
+{"question": "When is an order considered late?", "expected": ["metrics.md#Late delivery rate"]}
+{"question": "Which review scores count as bad reviews?", "expected": ["metrics.md#Negative and positive reviews"]}
+{"question": "How expensive is shipping compared to the product price?", "expected": ["metrics.md#Freight ratio"]}
+{"question": "Into how many monthly payments do credit card buyers split a purchase?", "expected": ["metrics.md#Installments", "data_dictionary.md#order_payments"]}
+{"question": "Which order statuses should be excluded from sales figures?", "expected": ["metrics.md#Metric definitions", "metrics.md#Number of orders"]}
+{"question": "Which months have complete order data?", "expected": ["data_caveats.md#Date coverage"]}
+{"question": "Why are sales so high in November 2017?", "expected": ["data_caveats.md#Black Friday spike"]}
+{"question": "What language are the customer comments written in?", "expected": ["data_caveats.md#Reviews are in Portuguese"]}
+{"question": "Some orders are marked delivered but have no delivery date", "expected": ["data_caveats.md#Delivered orders without a delivery date"]}
+{"question": "What should I do with products that have no category?", "expected": ["data_caveats.md#Missing product data", "data_dictionary.md#products"]}
+{"question": "Can I look up products by their name?", "expected": ["data_caveats.md#Product listings have no text"]}
+{"question": "Are seller names available in the data?", "expected": ["data_caveats.md#Anonymised identifiers"]}
+{"question": "Which column tells me when an order was placed?", "expected": ["data_dictionary.md#orders"]}
+{"question": "How do I know how many units of a product were in an order?", "expected": ["data_dictionary.md#order_items"]}
+{"question": "What payment methods can customers use?", "expected": ["data_dictionary.md#order_payments"]}
+{"question": "Is review_id unique?", "expected": ["data_dictionary.md#order_reviews"]}
+{"question": "How do I get English names for product categories?", "expected": ["data_dictionary.md#category_translation"]}
+{"question": "How do I map zip codes to latitude and longitude?", "expected": ["data_dictionary.md#geolocation"]}
+{"question": "Why do my totals double when I join payments and items?", "expected": ["data_dictionary.md#How the tables join"]}
