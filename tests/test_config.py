@@ -139,3 +139,30 @@ def test_retrieval_mode_rejects_unknown(monkeypatch):
     monkeypatch.setenv("RETRIEVAL_MODE", "foo")
     with pytest.raises(ValidationError):
         make()
+
+
+def test_sql_and_llm_defaults():
+    s = make()
+    assert s.sql_max_repairs == 1
+    assert s.sql_knowledge == "retriever"
+    assert s.sql_context_chunks == 4
+    assert s.sql_memory_limit == "2GB"
+    assert s.llm_max_retries == 3
+    assert s.gemini_thinking_level == "low"
+    assert s.anthropic_effort == "low"
+    assert s.anthropic_fallbacks is True
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [("SQL_KNOWLEDGE", "foo"), ("SQL_MAX_REPAIRS", "9"), ("ANTHROPIC_EFFORT", "none")],
+)
+def test_bad_sql_and_llm_values_rejected(monkeypatch, name, value):
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ValidationError):
+        make()
+
+
+def test_gemini_thinking_level_accepts_high(monkeypatch):
+    monkeypatch.setenv("GEMINI_THINKING_LEVEL", "high")
+    assert make().gemini_thinking_level == "high"

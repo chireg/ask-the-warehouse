@@ -16,6 +16,7 @@ dependencies = [
     "google-genai>=3.9.0",
     "bm25s>=0.3.17",
     "pystemmer>=3.2.1",
+    "sqlglot>=30.40.0",
 ]
 
 [dependency-groups]

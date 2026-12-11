@@ -30,7 +30,7 @@ class Settings(BaseSettings):
 
     # Gemini: API key from Google AI Studio.
     gemini_api_key: SecretStr | None = None
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
 
     # Anthropic. Auth is Workload Identity Federation (WIF); an API key also works.
     anthropic_model: str = "claude-opus-5-5"
@@ -41,6 +41,23 @@ class Settings(BaseSettings):
     anthropic_identity_token: SecretStr | None = None
     anthropic_workspace_id: str | None = None
     anthropic_service_account_id: str | None = None
+    # Anthropic effort level; Opus 5.5 always thinks, effort sets how much.
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "low"
+    # Server-side fallback to another model if a request is refused.
+    anthropic_fallbacks: bool = True
+
+    # Gemini thinking depth; lower is faster and uses less free-tier quota.
+    gemini_thinking_level: Literal["minimal", "low", "medium", "high"] | None = "low"
+
+    # LLM call settings shared by both providers.
+    # Output token cap, including thinking tokens.
+    llm_max_output_tokens: int = Field(default=4096, gt=0, le=65536)
+    # Per-request timeout.
+    llm_timeout_seconds: float = Field(default=60.0, gt=0)
+    # Retries on rate limits (429) and server errors.
+    llm_max_retries: int = Field(default=3, ge=0, le=10)
+    # A suggested wait longer than this (usually a used-up daily quota) fails at once.
+    llm_max_backoff_seconds: float = Field(default=60.0, gt=0)
 
     # Embeddings. The vector column is sized from embedding_dim, so changing the model
     # means changing the dimension too and re-running ingestion.
@@ -69,6 +86,14 @@ class Settings(BaseSettings):
     # SQL guardrails
     sql_max_rows: int = Field(default=200, gt=0, le=10_000)
     sql_timeout_seconds: float = Field(default=10.0, gt=0)
+    # Extra LLM calls allowed to repair a query that failed validation or execution.
+    sql_max_repairs: int = Field(default=1, ge=0, le=3)
+    # Where SQL generation gets knowledge-doc context: retriever (pgvector), all chunks, or pinned rules only.
+    sql_knowledge: Literal["retriever", "all", "pinned"] = "retriever"
+    # Knowledge chunks fetched per question when sql_knowledge is "retriever".
+    sql_context_chunks: int = Field(default=4, ge=0, le=10)
+    # DuckDB memory cap for the sandboxed connection.
+    sql_memory_limit: str = "2GB"
 
     # Observability
     langfuse_host: str = "http://localhost:3000"

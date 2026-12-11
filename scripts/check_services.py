@@ -2,7 +2,8 @@
 
     uv run python scripts/check_services.py
 
-Checks: raw CSVs present, Postgres reachable with pgvector installed, Langfuse healthy
+Checks: raw CSVs present, DuckDB warehouse readable through the SQL guard and read-only
+sandbox (no LLM call), Postgres reachable with pgvector installed, Langfuse healthy
 and accepting our API keys, and the LLM provider chosen by LLM_PROVIDER (Gemini API key, or
 Anthropic WIF / API key) accepted by its API. Exits non-zero if any check fails.
 """
@@ -30,6 +31,29 @@ def raw_csvs() -> str:
     if len(files) < 9:
         raise RuntimeError(f"expected 9 CSVs, found {len(files)}; run scripts/download_data.py")
     return f"{len(files)} files"
+
+
+def warehouse_sql() -> str:
+    from warehouse_agent.sql.executor import execute_readonly
+    from warehouse_agent.sql.guard import validate_sql
+
+    s = get_settings()
+    g = validate_sql("SELECT count(*) AS n FROM orders", s.sql_max_rows)
+    r = execute_readonly(
+        s.resolve(s.duckdb_path),
+        g.sql,
+        max_rows=1,
+        timeout_seconds=s.sql_timeout_seconds,
+        memory_limit=s.sql_memory_limit,
+    )
+    if r.error:
+        raise RuntimeError(r.error)
+    blocked = execute_readonly(
+        s.resolve(s.duckdb_path), "SELECT * FROM read_csv('README.md')", max_rows=1, timeout_seconds=5
+    )
+    if blocked.error is None:
+        raise RuntimeError("sandbox did not block a file read")
+    return f"{r.rows[0][0]} orders, read-only sandbox blocks file access"
 
 
 def pgvector() -> str:
@@ -95,6 +119,7 @@ def main() -> int:
     }[s.llm_provider]
     results = [
         check("Raw CSVs", raw_csvs),
+        check("DuckDB warehouse (guarded)", warehouse_sql),
         check("Postgres + pgvector", pgvector),
         check("Langfuse", langfuse),
         check(f"{llm_check[0]} (LLM_PROVIDER={s.llm_provider})", llm_check[1]),
