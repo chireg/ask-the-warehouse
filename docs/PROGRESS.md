@@ -27,7 +27,7 @@ Repo: GitHub `chireg/ask-the-warehouse` (public), branch `main`.
 | 3 | Text-to-SQL tool with guardrails | Done | `c8c980e` |
 | 4 | LangGraph agent | Done | `d74be66` |
 | 5 | FastAPI + Streamlit UI | Done | `d74be66` |
-| 6 | Langfuse tracing + RAGAS evaluation | Done (awaiting commit approval) | — |
+| 6 | Langfuse tracing + RAGAS evaluation | Done | `751dac6` |
 | 7 | Architecture docs, design decisions, results | Not started | — |
 
 Other commits: `869331f` (Workload Identity Federation for Anthropic), `b6ccf13` (configurable LLM
@@ -218,7 +218,7 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
 
 ## 7. Next steps, in order
 
-1. Commit Phase 6, after user approval.
+1. Phase 6 is committed (`751dac6`).
 2. Phase 7: architecture and results docs.
 3. Optional:
    - fused plan+SQL call to save about 1.1 s on SQL questions;
@@ -281,4 +281,4 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
   - Live runs on day 1: 92 calls (55 flash-lite, 37 Gemma). The agent eval passed 20/20 after
     fixing a04 (the SQL date rule) and a13 (quotes in the language check).
   - The Gemma judge needed its own 180 s timeout and a 4096-token output cap.
-  - Full suite: 629 passed. Nothing is committed yet; Phase 6 is ready to commit after approval.
+  - Full suite: 629 passed. Committed and pushed as `751dac6` with user approval. Next: Phase 7.
