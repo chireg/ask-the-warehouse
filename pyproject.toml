@@ -9,6 +9,7 @@ dependencies = [
     "psycopg[binary]>=3.2",
     "httpx>=0.28",
     "kagglehub>=0.3",
+    "anthropic>=2.20.0",
 ]
 
 [dependency-groups]

@@ -43,3 +43,69 @@ def test_relative_paths_resolve_against_project_root():
     s = make()
     assert s.resolve(Path("data/x.duckdb")) == PROJECT_ROOT / "data" / "x.duckdb"
     assert s.resolve(Path("/abs/x")) == Path("/abs/x")
+
+
+ANTHROPIC_VARS = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_FEDERATION_RULE_ID",
+    "ANTHROPIC_ORGANIZATION_ID",
+    "ANTHROPIC_IDENTITY_TOKEN_FILE",
+    "ANTHROPIC_IDENTITY_TOKEN",
+    "ANTHROPIC_WORKSPACE_ID",
+    "ANTHROPIC_SERVICE_ACCOUNT_ID",
+]
+
+
+@pytest.fixture
+def clean_anthropic_env(monkeypatch):
+    for name in ANTHROPIC_VARS:
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def set_federation(mp, **extra):
+    mp.setenv("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_test")
+    mp.setenv("ANTHROPIC_ORGANIZATION_ID", "org-test")
+    mp.setenv("ANTHROPIC_IDENTITY_TOKEN_FILE", "/tmp/token.jwt")
+    for k, v in extra.items():
+        mp.setenv(k, v)
+
+
+def test_no_credentials(clean_anthropic_env):
+    assert make().anthropic_auth_mode() is None
+
+
+def test_federation_detected(clean_anthropic_env):
+    set_federation(clean_anthropic_env)
+    assert make().anthropic_auth_mode() == "federation"
+
+
+def test_federation_needs_all_three(clean_anthropic_env):
+    set_federation(clean_anthropic_env)
+    clean_anthropic_env.delenv("ANTHROPIC_ORGANIZATION_ID")
+    assert make().anthropic_auth_mode() is None
+
+
+def test_api_key_outranks_federation(clean_anthropic_env):
+    set_federation(clean_anthropic_env, ANTHROPIC_API_KEY="sk-ant-x")
+    assert make().anthropic_auth_mode() == "api_key"
+
+
+def test_blank_values_count_as_unset(clean_anthropic_env):
+    set_federation(clean_anthropic_env, ANTHROPIC_API_KEY="")
+    s = make()
+    assert s.anthropic_api_key is None
+    assert s.anthropic_auth_mode() == "federation"
+
+
+def test_export_skips_blank_and_keeps_existing(clean_anthropic_env):
+    import os
+
+    set_federation(clean_anthropic_env)
+    s = make()
+    clean_anthropic_env.delenv("ANTHROPIC_FEDERATION_RULE_ID")
+    clean_anthropic_env.setenv("ANTHROPIC_ORGANIZATION_ID", "org-from-shell")
+    s.export_anthropic_env()
+    assert os.environ["ANTHROPIC_FEDERATION_RULE_ID"] == "fdrl_test"
+    assert os.environ["ANTHROPIC_ORGANIZATION_ID"] == "org-from-shell"
+    assert "ANTHROPIC_API_KEY" not in os.environ

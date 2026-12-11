@@ -3,7 +3,7 @@
     uv run python scripts/check_services.py
 
 Checks: raw CSVs present, Postgres reachable with pgvector installed, Langfuse healthy
-and accepting our API keys, Anthropic key present. Exits non-zero if any check fails.
+and accepting our API keys, Anthropic credential (WIF or API key) accepted by the API. Exits non-zero if any check fails.
 """
 
 import sys
@@ -53,11 +53,25 @@ def langfuse() -> str:
     return f"healthy, keys accepted ({health.json().get('version', '?')})"
 
 
-def anthropic_key() -> str:
-    key = get_settings().anthropic_api_key
-    if key is None or not key.get_secret_value():
-        raise RuntimeError("ANTHROPIC_API_KEY is empty in .env")
-    return "set"
+def anthropic_auth() -> str:
+    s = get_settings()
+    mode = s.anthropic_auth_mode()
+    if mode is None:
+        raise RuntimeError(
+            "no credential: set ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_ORGANIZATION_ID and "
+            "ANTHROPIC_IDENTITY_TOKEN_FILE (or ANTHROPIC_IDENTITY_TOKEN) in .env"
+        )
+    if mode == "federation" and s.anthropic_identity_token_file:
+        token_file = s.resolve(s.anthropic_identity_token_file)
+        if not token_file.is_file():
+            raise RuntimeError(f"identity token file not found: {token_file}")
+    # One tiny authenticated call proves the credential works end to end.
+    # models.retrieve costs no tokens.
+    import anthropic
+
+    s.export_anthropic_env()
+    model = anthropic.Anthropic().models.retrieve(s.anthropic_model)
+    return f"{mode} auth works, model {model.id} available"
 
 
 def main() -> int:
@@ -65,7 +79,7 @@ def main() -> int:
         check("Raw CSVs", raw_csvs),
         check("Postgres + pgvector", pgvector),
         check("Langfuse", langfuse),
-        check("Anthropic API key", anthropic_key),
+        check("Anthropic auth", anthropic_auth),
     ]
     return 0 if all(results) else 1
 

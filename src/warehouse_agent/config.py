@@ -5,6 +5,7 @@ hard-codes a model name, key or connection string. Import `get_settings()` where
 need config; it is cached, so the .env file is read once per process.
 """
 
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -19,11 +20,18 @@ class Settings(BaseSettings):
         env_file=PROJECT_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",  # .env also holds docker-compose-only values
+        env_ignore_empty=True,  # a blank `KEY=` line means "not set", not ""
     )
 
-    # LLM
+    # LLM. Auth is Workload Identity Federation (WIF); an API key also works.
+    anthropic_model: str = "claude-opus-5-5"
     anthropic_api_key: SecretStr | None = None
-    anthropic_model: str = "claude-sonnet-5-5"
+    anthropic_federation_rule_id: str | None = None
+    anthropic_organization_id: str | None = None
+    anthropic_identity_token_file: Path | None = None
+    anthropic_identity_token: SecretStr | None = None
+    anthropic_workspace_id: str | None = None
+    anthropic_service_account_id: str | None = None
 
     # Embeddings
     embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
@@ -42,6 +50,45 @@ class Settings(BaseSettings):
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: str | None = None
     langfuse_secret_key: SecretStr | None = None
+
+    def anthropic_auth_mode(self) -> str | None:
+        """Which credential the Anthropic SDK will pick: "api_key", "federation" or None.
+
+        Mirrors the SDK's precedence: an API key outranks WIF. WIF needs the rule id,
+        the organization id and an identity token (file or raw value).
+        """
+        if self.anthropic_api_key and self.anthropic_api_key.get_secret_value():
+            return "api_key"
+        has_token = bool(self.anthropic_identity_token_file) or bool(
+            self.anthropic_identity_token and self.anthropic_identity_token.get_secret_value()
+        )
+        if self.anthropic_federation_rule_id and self.anthropic_organization_id and has_token:
+            return "federation"
+        return None
+
+    def export_anthropic_env(self) -> None:
+        """Copy the Anthropic auth values from .env into os.environ.
+
+        pydantic-settings reads .env into this object only; the Anthropic SDK reads
+        credentials from the process environment. Call this before creating the client.
+        Empty values are skipped, and values already in the environment win.
+        """
+        values = {
+            "ANTHROPIC_API_KEY": self.anthropic_api_key,
+            "ANTHROPIC_FEDERATION_RULE_ID": self.anthropic_federation_rule_id,
+            "ANTHROPIC_ORGANIZATION_ID": self.anthropic_organization_id,
+            "ANTHROPIC_IDENTITY_TOKEN_FILE": self.anthropic_identity_token_file,
+            "ANTHROPIC_IDENTITY_TOKEN": self.anthropic_identity_token,
+            "ANTHROPIC_WORKSPACE_ID": self.anthropic_workspace_id,
+            "ANTHROPIC_SERVICE_ACCOUNT_ID": self.anthropic_service_account_id,
+        }
+        for name, value in values.items():
+            if isinstance(value, SecretStr):
+                value = value.get_secret_value()
+            if name == "ANTHROPIC_IDENTITY_TOKEN_FILE" and value:
+                value = str(self.resolve(Path(value)))
+            if value:
+                os.environ.setdefault(name, str(value))
 
     def resolve(self, path: Path) -> Path:
         """Make a relative path from .env relative to the project root, not the cwd."""
