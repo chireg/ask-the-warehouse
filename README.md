@@ -321,14 +321,26 @@ result when available, and model usage. See the [local API docs](http://127.0.0.
 ## Project layout
 
 ```
-src/warehouse_agent/   application code (config, ingestion, retrieval, tools, agent)
-scripts/               one-off commands (download data, check services)
+src/warehouse_agent/   application code
+  retrieval/           vector, BM25, hybrid search and reranker
+  sql/                 SQL guard, sandboxed executor, text-to-SQL tool
+  agent/               LangGraph agent, evidence, citation and number checks, tracer hook
+  api.py               FastAPI service (POST /ask, GET /health)
+  llm.py               Gemini / Anthropic / fake LLM wrapper
+scripts/               CLI entry points: ingest, ask, eval_*, check_services, chat (Streamlit UI)
 db/init/               SQL run when the vector DB is first created
 docs/knowledge/        data dictionary and metric definitions (RAG corpus)
-eval/                  evaluation sets (retrieval questions and proxies, sql_golden.jsonl)
 docs/plans/            implementation plans per phase
-tests/                 pytest suite
+docs/PROGRESS.md       project status tracker and session log
+eval/                  golden sets (retrieval, sql_golden.jsonl, agent_golden.jsonl)
+tests/                 pytest suite (no network, no real LLM, no model loading)
 ```
+
+## Contributing (humans and AI agents)
+
+Read [AGENTS.md](AGENTS.md) first, then [docs/PROGRESS.md](docs/PROGRESS.md). The tracker
+is the source of truth for what is done and what comes next. Run `uv run pytest -q`
+before and after changes; the suite makes zero live model calls.
 
 ## Roadmap
 
@@ -338,5 +350,5 @@ tests/                 pytest suite
 - [x] Phase 3: text-to-SQL tool with guardrails
 - [x] Phase 4: LangGraph agent
 - [x] Phase 5: FastAPI + Streamlit UI
-- [ ] Phase 6: Langfuse tracing + RAGAS evaluation
+- [ ] Phase 6: Langfuse tracing + RAGAS evaluation (in progress: planning)
 - [ ] Phase 7: architecture, design decisions, results

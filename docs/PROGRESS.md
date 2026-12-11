@@ -27,7 +27,7 @@ Repo: GitHub `chireg/ask-the-warehouse` (public), branch `main`.
 | 3 | Text-to-SQL tool with guardrails | Done | `c8c980e` |
 | 4 | LangGraph agent | Done | `d74be66` |
 | 5 | FastAPI + Streamlit UI | Done | `d74be66` |
-| 6 | Langfuse tracing + RAGAS evaluation | Not started | — |
+| 6 | Langfuse tracing + RAGAS evaluation | In progress (planning, Opus) | — |
 | 7 | Architecture docs, design decisions, results | Not started | — |
 
 Other commits: `869331f` (Workload Identity Federation for Anthropic), `b6ccf13` (configurable LLM
