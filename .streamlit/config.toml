@@ -1,0 +1,5 @@
+# The chat's glass design is light-only. Without this, Streamlit follows the system dark
+# mode and draws light text on the light panels.
+[theme]
+base = "light"
+textColor = "#111438"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 from pathlib import Path
 
@@ -13,6 +13,7 @@ import httpx
 import streamlit as st
 
 from warehouse_agent.config import Settings, get_settings
+from warehouse_agent.translate import review_texts
 
 GMV_QUESTION = "What was total GMV, and how is GMV defined?"
 CURRENCY = re.compile(r"R\$\s*(-?\d[\d.,]*[.,]\d{2})(?![\d,.]\d)")
@@ -94,7 +95,29 @@ def sql_scalar(sql: dict):
     return None
 
 
-def currency_metric(result: dict) -> tuple[str, str] | None:
+def parse_brl(raw: str) -> Decimal:
+    """Read an amount like 13,494,400.74 or 13.494.400,74; the last two digits are cents."""
+    return Decimal(raw[:-3].replace(",", "").replace(".", "") + "." + raw[-2:])
+
+
+def usd(amount: Decimal, rate: float) -> str:
+    value = (amount * Decimal(str(rate))).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    return f"US${value:,.2f}"
+
+
+def to_usd(text: str, rate: float) -> str:
+    """Show every R$ amount in USD. Display only: the stored answer and history stay in BRL."""
+
+    def convert(match: re.Match) -> str:
+        try:
+            return usd(parse_brl(match[1]), rate)
+        except ArithmeticError:
+            return match[0]
+
+    return CURRENCY.sub(convert, text)
+
+
+def currency_metric(result: dict) -> tuple[str, str, Decimal] | None:
     """Feature one BRL figure when the cited SQL directly corroborates it."""
     if result.get("status") != "answered" or result.get("checks", {}).get("unsupported_numbers"):
         return None
@@ -114,18 +137,17 @@ def currency_metric(result: dict) -> tuple[str, str] | None:
     match = amounts[0]
     if not result["answer"][match.end():].lstrip("* ").startswith(ref):
         return None
-    raw = match[1]
     try:
-        amount = Decimal(raw[:-3].replace(",", "").replace(".", "") + "." + raw[-2:])
+        amount = parse_brl(match[1])
         sql_amount = Decimal(str(value)).quantize(Decimal("0.01"))
     except ArithmeticError:
         return None
     if amount != sql_amount:
         return None
-    return match[0], ref
+    return match[0], ref, amount
 
 
-def show_sql(sql: dict, metric: tuple[str, str] | None) -> None:
+def show_sql(sql: dict, metric: tuple[str, str, Decimal] | None, rate: float) -> None:
     if sql.get("error"):
         st.error(sql["error"])
     for warning in sql.get("warnings", []):
@@ -135,8 +157,8 @@ def show_sql(sql: dict, metric: tuple[str, str] | None) -> None:
         if scalar is not None:
             label = sql["columns"][0]
             if label.lower() == "total_gmv" and metric:
-                label = "Total GMV (BRL)"
-            value = metric[0].removeprefix("R$").strip() if metric else str(scalar)
+                label = "Total GMV (USD)"
+            value = usd(metric[2], rate) if metric else str(scalar)
             st.html(
                 '<dl class="glass-sql-scalar">'
                 f"<dt>{escape(label)}</dt><dd>{escape(value)}</dd></dl>"
@@ -149,6 +171,8 @@ def show_sql(sql: dict, metric: tuple[str, str] | None) -> None:
             )
         else:
             st.caption("No rows returned.")
+        if sql["rows"] and not (scalar is not None and metric):
+            st.caption("Values are as stored: money here is in BRL, not USD.")
         if sql.get("truncated"):
             st.caption(f"Result capped at {sql['row_count']} rows.")
     if sql.get("sql"):
@@ -158,7 +182,70 @@ def show_sql(sql: dict, metric: tuple[str, str] | None) -> None:
         st.caption(sql["notes"])
 
 
-def show_sources(result: dict) -> None:
+def review_body(text: str) -> tuple[str, str]:
+    """Split review evidence into its header line ("[R6] review, score 2/5, ...") and body."""
+    header, _, body = text.partition("\n")
+    return (header, body.strip()) if body.strip() else ("", text.strip())
+
+
+def translate_reviews(turn: dict, settings: Settings) -> dict[str, str] | None:
+    """English for the turn's cited reviews, by ref. None if unavailable.
+
+    Translations are kept for the whole conversation by review citation, so a review cited
+    again in a later answer is not sent again. Only new reviews go to the API (1 call).
+    """
+    if "translations" in turn:
+        return turn["translations"]
+    result = turn["result"]
+    cited = {c["ref"]: c["citation"] for c in result.get("citations", []) if c["kind"] == "review"}
+    # Same extraction as the API's prefetch, so the texts match its cache.
+    texts = review_texts(
+        result, max_items=settings.translate_max_items, max_chars=settings.translate_max_chars
+    )
+    if not settings.translate_reviews or not texts:
+        return None
+    known: dict[str, str] = st.session_state.setdefault("review_translations", {})
+    translations = {ref: known[cited[ref]] for ref in texts if cited[ref] in known}
+    missing = {ref: text for ref, text in texts.items() if ref not in translations}
+    if missing:
+        try:
+            with st.spinner("Translating reviews…"):
+                response = httpx.post(
+                    f"{settings.api_base_url.rstrip('/')}/translate",
+                    json={"texts": missing},
+                    timeout=settings.translate_timeout_seconds + 30,
+                )
+            response.raise_for_status()
+            fresh = response.json().get("translations")
+            if not isinstance(fresh, dict):
+                raise ValueError("invalid translations")
+        except (httpx.HTTPError, ValueError):
+            return translations or None  # not stored on the turn, so a rerun tries again
+        for ref, english in fresh.items():
+            if ref in missing and isinstance(english, str):
+                translations[ref] = english
+                known[cited[ref]] = english
+    turn["translations"] = translations
+    return translations
+
+
+def show_review(item: dict | None, citation: str, english: str | None) -> None:
+    if not item:
+        st.caption(citation)
+        return
+    header, body = review_body(item["text"])
+    if header:
+        st.caption(header.split("] ", 1)[-1])
+    if english:
+        st.text(english)
+        st.caption("Original (Portuguese)")
+        st.html(f'<p class="glass-original">{escape(body)}</p>')
+    else:
+        st.text(body)
+        st.caption("Original Portuguese; translation unavailable.")
+
+
+def show_sources(result: dict, rate: float, translations: dict[str, str] | None = None) -> None:
     sql = result.get("sql")
     metric = currency_metric(result)
     citations = result.get("citations", [])
@@ -170,19 +257,21 @@ def show_sources(result: dict) -> None:
         title = data.get("section") or SOURCE_TITLES[kind]
         with st.expander(f":blue[**{ref}**] **{title}**", expanded=kind == "sql"):
             if kind == "sql" and sql:
-                show_sql(sql, metric)
+                show_sql(sql, metric, rate)
+            elif kind == "review":
+                show_review(item, citation["citation"], (translations or {}).get(ref))
             else:
                 st.caption(data.get("file") or citation["citation"])
                 if item:
                     st.text(item["text"])
     if sql and not any(citation["kind"] == "sql" for citation in citations):
         with st.expander("SQL details"):
-            show_sql(sql, metric)
+            show_sql(sql, metric, rate)
     elif not citations:
         st.caption("No sources were cited in this answer.")
 
 
-def show_answer(result: dict, sources_selected: bool) -> None:
+def show_answer(result: dict, sources_selected: bool, rate: float) -> None:
     with st.chat_message("assistant"):
         st.html(
             '<div class="glass-warehouse"><span class="glass-warehouse-mark" aria-hidden="true">'
@@ -190,15 +279,16 @@ def show_answer(result: dict, sources_selected: bool) -> None:
         )
         answer = result["answer"]
         if metric := currency_metric(result):
-            amount, ref = metric
+            amount, ref, value = metric
             ref_html = f'<span class="glass-ref">{escape(ref)}</span>'
             if sources_selected:
                 ref_html = f'<a class="glass-ref" href="#warehouse-sources">{escape(ref)}</a>'
             st.html(
                 '<div class="glass-metric">'
-                f"{escape(amount)} {ref_html}</div>"
+                f"{escape(usd(value, rate))} {ref_html}</div>"
             )
             answer = answer.removeprefix(f"{amount} {ref}\n\n")
+        answer = to_usd(answer, rate)
         if answer:
             if sources_selected:
                 for citation in result.get("citations", []):
@@ -265,6 +355,7 @@ def main() -> None:
         with actions:
             if st.button("New chat", key="new_chat", icon=":material/add:", width="stretch"):
                 turns.clear()
+                st.session_state.pop("review_translations", None)
                 st.session_state.source_turn = -1
                 st.rerun()
 
@@ -284,7 +375,7 @@ def main() -> None:
                     with st.chat_message("user"):
                         st.text(turn["question"])
                     selected = index == st.session_state.source_turn
-                    show_answer(turn["result"], selected)
+                    show_answer(turn["result"], selected, settings.usd_per_brl)
                     if selected:
                         st.html(
                             '<a class="glass-source-jump" href="#warehouse-sources">View sources</a>'
@@ -305,7 +396,9 @@ def main() -> None:
         with side, st.container(key="sources"):
             st.header("Sources", anchor="warehouse-sources")
             if turns:
-                show_sources(turns[st.session_state.source_turn]["result"])
+                turn = turns[st.session_state.source_turn]
+                translations = None if turn.get("example") else translate_reviews(turn, settings)
+                show_sources(turn["result"], settings.usd_per_brl, translations)
             else:
                 st.caption("Citations and SQL results will appear here after you ask a question.")
 

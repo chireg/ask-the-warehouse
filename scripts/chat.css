@@ -54,8 +54,9 @@
   background:linear-gradient(115deg,#dddffcde,#c7bbffe0);width:fit-content;max-width:94%;
   margin-left:auto;border-radius:1.15rem;padding:.9rem 1.25rem;box-shadow:inset 0 1px 1px #fff9;
 }
-.st-key-conversation [data-testid="stText"] {font-family:inherit;font-size:1rem;color:var(--ink)}
-.glass-warehouse {font-size:1.3rem;margin:.35rem 0}
+.st-key-conversation [data-testid="stText"],.st-key-conversation [data-testid="stText"] * {font-family:inherit;font-size:1rem;color:var(--ink)}
+.glass-warehouse {font-size:1.3rem;margin:.35rem 0;color:var(--ink)}
+.glass-brand {color:var(--ink)}
 .glass-metric {font-size:clamp(2rem,4.2vw,4.2rem);font-weight:740;letter-spacing:-.06em;line-height:1.1;
   font-variant-numeric: tabular-nums;overflow-wrap:anywhere;color:var(--ink)}
 .glass-ref {font-size:.95rem;color:var(--accent);letter-spacing:0;white-space:nowrap}
@@ -68,6 +69,8 @@
 .st-key-sources pre,.st-key-sources [data-testid="stCodeBlock"] {background:#202144;color:#eef0ff;border-radius:.75rem}
 .st-key-sources pre code,.st-key-sources pre span {color:#edeaff}
 .st-key-sources pre .token.keyword {color:#80e4eb}
+/* Review and knowledge text: dark ink on the light panel, not the code-block colours. */
+.st-key-sources [data-testid="stText"],.st-key-sources [data-testid="stText"] * {color:var(--ink);background:transparent;font-family:inherit;font-size:1rem;line-height:1.6;white-space:pre-wrap}
 .glass-sql-scalar {background:#ffffffa8;border-radius:.65rem;padding:.7rem;font-variant-numeric:tabular-nums}
 .st-key-composer {border-radius:2rem;padding:.28rem .45rem;}
 .st-key-composer [data-testid="stChatInput"] {align-items:stretch}
@@ -124,3 +127,4 @@
 .glass-brand {letter-spacing:-.035em}
 .glass-metric {letter-spacing:-.045em}
 .st-key-sources pre code {white-space:pre-wrap;overflow-wrap:anywhere}
+.glass-original {color:var(--muted);font-style:italic;font-size:.95rem;line-height:1.55;margin:0}

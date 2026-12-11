@@ -185,9 +185,14 @@ def test_example_is_offline_and_sources_can_switch_to_an_earlier_turn(monkeypatc
     assert [message.name for message in app.chat_message] == ["user", "assistant"]
     assert any("Example conversation" in item.proto.body for item in app.get("html"))
     assert any(
-        "glass-metric" in item.proto.body and "R$13,494,400.74" in item.proto.body
+        "glass-metric" in item.proto.body and "US$2,428,992.13" in item.proto.body
         for item in app.get("html")
     )
+    assert any(
+        "Total GMV (USD)" in item.proto.body and "US$2,428,992.13" in item.proto.body
+        for item in app.get("html")
+    )
+    assert not any("R$" in item.proto.body for item in app.get("html"))
     assert "13,494,400.74" not in app.markdown[0].value
     assert ["SQL result" in panel.label for panel in app.expander] == [True, False]
 
@@ -243,3 +248,40 @@ def test_metric_requires_one_corroborated_currency_value(monkeypatch, answer):
     app = new_chat()
     submit(app, "What was total GMV?")
     assert all('<div class="glass-metric">' not in item.proto.body for item in app.get("html"))
+
+
+def test_answer_money_is_shown_in_usd_but_history_stays_brl(monkeypatch):
+    monkeypatch.setenv("USD_PER_BRL", "0.2")
+    get_settings.cache_clear()
+    requests = []
+
+    def post(url, *, json, timeout):
+        requests.append(json)
+        result = AgentResult(
+            run_id="fake-run",
+            question=json["question"],
+            answer="SP sold R$1.000,00 and RJ sold R$ 250.50 in total.",
+            status="answered",
+        )
+        return httpx.Response(200, json=result.to_dict(), request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    app = new_chat()
+    submit(app, "Sales by state?")
+    shown = app.markdown[-1].value
+    assert "US$200.00" in shown and "US$50.10" in shown
+    assert "R$" not in shown
+    submit(app, "And MG?")
+    assert requests[1]["history"][0]["answer"].startswith("SP sold R$1.000,00")
+
+
+def test_to_usd_rounds_half_up_and_keeps_other_text():
+    from decimal import Decimal
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("chat_script", CHAT_SCRIPT)
+    chat = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(chat)
+    assert chat.usd(Decimal("0.25"), 0.18) == "US$0.05"
+    assert chat.to_usd("R$13,494,400.74 [S1], 42 orders", 0.18) == "US$2,428,992.13 [S1], 42 orders"
+    assert chat.to_usd("no money here", 0.18) == "no money here"

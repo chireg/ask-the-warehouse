@@ -167,6 +167,14 @@ def print_summary(result: dict, provider: str, model: str, max_repairs: int, tot
         out(f"Run stopped early after {n} of {total} questions.")
 
 
+def paid_guard(settings, allow_paid: bool) -> None:
+    """Refuse the paid provider unless explicitly allowed (exit status 2)."""
+    if settings.llm_provider == "anthropic" and not allow_paid:
+        print("Refusing to run: LLM_PROVIDER=anthropic is a paid provider. "
+              "Pass --allow-paid to proceed, or set LLM_PROVIDER=gemini.", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def dry_run(tool: SqlTool, questions: list[dict], max_repairs: int, out=print) -> int:
     """Run only the reference SQL: proves the golden set works, makes no LLM calls."""
     bad = 0
@@ -190,6 +198,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--show-sql", action="store_true", help="print generated SQL for every question")
     p.add_argument("--max-repairs", type=int, default=None, help="override SQL_MAX_REPAIRS")
     p.add_argument("--dry-run", action="store_true", help="no LLM: only run the reference SQL")
+    p.add_argument("--allow-paid", action="store_true", help="allow LLM_PROVIDER=anthropic (paid)")
     args = p.parse_args(argv)
 
     questions = select_questions(load_jsonl(GOLDEN_FILE), args.ids, args.limit)
@@ -201,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
             tool.max_repairs = args.max_repairs
         return dry_run(tool, questions, tool.max_repairs)
 
+    paid_guard(s, args.allow_paid)
     tool = SqlTool.from_settings(s)
     try:
         if args.max_repairs is not None:

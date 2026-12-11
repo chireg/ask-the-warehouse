@@ -121,6 +121,21 @@ class Settings(BaseSettings):
     # Browser chat client
     api_base_url: str = "http://127.0.0.1:8000"
     api_timeout_seconds: float = Field(default=300.0, gt=0)
+    # Chat shows money in USD: BRL amounts times this fixed rate (display only).
+    usd_per_brl: float = Field(default=0.18, gt=0)
+    # Chat translates cited Portuguese reviews to English (display only; 1 call per answer).
+    translate_reviews: bool = True
+    # flash-lite answers in about 1-2 s; Gemma took 45-90 s per batch on the free API.
+    translate_model: str = "gemini-3.5-flash-lite"
+    translate_thinking_level: Literal["minimal", "low", "medium", "high"] | None = "minimal"
+    translate_compat: bool = False
+    translate_max_tokens: int = Field(default=2048, gt=0, le=65536)
+    translate_timeout_seconds: float = Field(default=30.0, gt=0, le=600)
+    translate_max_items: int = Field(default=12, ge=1, le=50)
+    translate_max_chars: int = Field(default=2000, ge=100, le=20000)
+    translate_cache_dir: Path | None = PROJECT_ROOT / ".cache" / "translate"
+    # Start translating cited reviews in the background as soon as /ask answers.
+    translate_prefetch: bool = True
 
     # Observability
     langfuse_host: str = "http://localhost:3000"

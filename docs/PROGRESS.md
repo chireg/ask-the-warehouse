@@ -28,12 +28,12 @@ Repo: GitHub `chireg/ask-the-warehouse` (public), branch `main`.
 | 4 | LangGraph agent | Done | `d74be66` |
 | 5 | FastAPI + Streamlit UI | Done | `d74be66` |
 | 6 | Langfuse tracing + RAGAS evaluation | Done | `751dac6` |
-| 7 | Architecture docs, design decisions, results | Not started | — |
+| 7 | Architecture docs, design decisions, results | Done | see git log |
 
 Other commits: `869331f` (Workload Identity Federation for Anthropic), `b6ccf13` (configurable LLM
 provider, Gemini default).
 
-## 3. Phase 4 detail (current work)
+## 3. Phase 4 detail (done)
 
 Plan: `docs/plans/phase4-agent.md` (about 1,200 lines). Read sections 1 (design) and 2 (tasks)
 before touching anything.
@@ -58,7 +58,7 @@ User decisions already made:
 | T9 | `scripts/eval_agent.py`, `scripts/ask.py`, `check_services` | Done | `--dry-run`, `--route-only`, `--max-calls`, `--delay`; refuses Anthropic without `--allow-paid` |
 | T10 | `eval_agent` tracing, tags, scores | Done (Haiku) | Flags `--tracing`, `--run-name`, `--no-scores`, `--log/--no-log`. The default log is `eval/runs/<run>.jsonl`. Scores: BOOLEAN `eval_passed` and the `*_ok` checks, plus NUMERIC `eval_llm_calls` and `eval_retry_wait_s`. 8 tests. Lead fix: the duplicate `eval` tag is removed |
 
-Test suite: **470 passed** (`uv run pytest -q`).
+Test suite at the end of Phase 4: **470 passed**. Current count: see the latest session log entry.
 
 ### T10 status
 
@@ -95,7 +95,7 @@ Test suite: **470 passed** (`uv run pytest -q`).
 
    Never commit `.env`.
 
-## 3a. Phase 6 detail (current work)
+## 3a. Phase 6 detail (done)
 
 Plan: `docs/plans/phase6-observability-eval.md`. Read §1 (design) and §2 (tasks) first. The
 user accepted every §3 recommendation except open question 4. For the judge model the user
@@ -128,9 +128,28 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
 | T7 | Judge samples and runner | Done | 2 calls per eligible question. Builds only `GeminiLLM` with `compat`. No key means a config error before any call. Invalid output is never cached. 28 tests. Note for T12: a perfect `context_utilization` shows 0.9999999999 (the 1e-10 term), so round it in display |
 | T8 | `LangfuseTracer`, `build_tracer` | Done | SDK names checked against 4.18. Trace id = run_id. Generations carry usage and retry metadata. Tags `route:`/`status:` are set at the end of the run. `capture_content=False` mode. Flush and shutdown are bounded. 24 tests, including an offline real-SDK export |
 | T9 | Wiring: `from_settings`, `ask.py`, `check_services`, end-to-end fake test | Done | `from_settings(trace_tags=)` builds and owns the tracer. API tags `api`, CLI tags `cli`. `ask.py --tracing`. New check_services line "Tracing". 8 tests. To verify at T12: the trace URL that `ask.py` prints uses project slug `ask-the-warehouse`, but Langfuse URLs use the project id |
-| T10 | `eval_agent` tracing, tags, scores | In progress (Haiku) | |
+| T10 | `eval_agent` tracing, tags, scores | Done (Haiku) | Flags `--tracing`, `--run-name`, `--no-scores`, `--log/--no-log`; 8 tests; lead removed the duplicate `eval` tag |
 | T11 | `scripts/eval_ragas.py` | Done (Haiku) | `--from-log` (repeatable), `--ids`, `--limit`, `--metrics`, `--max-calls 40`, `--delay 4`, `--dry-run`, `--no-cache`, `--push-scores`, `--trace-judge`, `--out`. 15 tests. Lead fix: `--push-scores` now turns Langfuse on even with `TRACING=none` |
-| T12 | Integration, live stages A–C, README | Done (lead) | Every stage was run on day 1: 55 flash-lite calls and 37 Gemma calls, with no daily quota hit. Agent eval 18/20, then 20/20 after the fixes for a04 (SQL date rule, live re-run passed) and a13 (the language check ignores quotes). Median 5.0 s, p95 12.2 s. Judge on 16 samples: faithfulness 1.000, relevancy 0.879, utilization 0.994, recall 1.000 (n=13). Lead fixes: `EVAL_JUDGE_TIMEOUT_SECONDS=180`, `EVAL_JUDGE_MAX_TOKENS` 2048 to 4096, `--push-scores` forces Langfuse on, duplicate `eval` tag removed. README updated |
+| T12 | Integration, live stages A–C, README | Done (lead) | A1 was checked through the Langfuse public API: the trace tags were `agent, cli, route:sql, status:answered`, so the end-of-run tags merge on server v3. Every stage was run on day 1: 55 flash-lite calls (A1–A3 5, B1 8, C1 39, a04 re-run 3) and 37 Gemma calls (check 1, B2 4, a07 retry at 180 s 2, C2 25, final re-judge 5), with no daily quota hit. Agent eval 18/20, then 20/20 after the fixes for a04 (SQL date rule, live re-run passed) and a13 (the language check ignores quotes). Median 5.0 s, p95 12.2 s. Judge on 16 samples: faithfulness 1.000, relevancy 0.879, utilization 0.994, recall 1.000 (n=13). Lead fixes: `EVAL_JUDGE_TIMEOUT_SECONDS=180`, `EVAL_JUDGE_MAX_TOKENS` 2048 to 4096, `--push-scores` forces Langfuse on, duplicate `eval` tag removed. README updated |
+
+## 3b. Phase 7 detail (done)
+
+Plan: `docs/plans/phase7-docs.md` (user decisions in §6). Docs only, 0 LLM calls.
+Decisions: slim the README to about 180 lines; 17 ADRs; commit the eval snapshot
+`eval/results/phase6/`; no license; chat and Langfuse screenshots (the user supplies the
+Langfuse one); CI if the suite passes in a fresh clone.
+
+| Task | What | Status |
+|---|---|---|
+| T1 | `docs/architecture.md` (D1–D5) | Done: 450 lines; the D2 graph check passes |
+| T2 | ADR index + 0001–0005 | Done |
+| T3 | ADRs 0006–0011 | Done. For T7 to verify: the a14 wording in 0009 and the history truncation figures in 0011 |
+| T4 | ADRs 0012–0017 | Done |
+| T5 | `docs/results.md` | Done: 366 lines. Every recorded number re-derived and matched. a13 passes on an offline re-score (no live re-run) |
+| T6 | `tests/test_docs.py` | Done: 5 checks (links, mermaid, settings, CLI flags, graph sync) plus planted-mistake self-tests; 0.36 s |
+| T7 | Cross-check every number and name | Done (Sonnet): about 160 numbers checked, 0 unverified, secret scan clean; fixes applied to ADR-0005, 0009, 0011, 0013, 0014, `results.md` and `architecture.md` |
+| T8 | Slim the README | Done: 199 lines; moved-to checklist verified; links `docs/assets/chat.webp` |
+| T9 | Lead: review, CI, chat screenshot, PROGRESS, commit | Done. README status, roadmap and CI badge; screenshot retaken with USD; ADR-0018 for the chat display changes made during user testing (USD, review translation). Earlier: `.github/workflows/tests.yml` (uv sync --locked, pytest, no secrets); `docs/assets/chat.webp` (58 KB, headless Chromium, offline GMV example, 0 LLM calls); the CI check in a fresh clone (588 passed, 41 skipped), and an `--allow-paid` guard added to `scripts/eval_sql.py` with 3 tests (user approved; ADR-0005 must now say all three scripts are guarded) |
 
 ## 4. Architecture at a glance
 
@@ -200,11 +219,12 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
   - `uv run python scripts/eval_agent.py --dry-run`: no LLM.
   - `uv run python scripts/eval_retrieval.py`: no LLM.
 - **Rejected options:** translating reviews with Claude, because of cost. The user wants
-  free/local first.
-- **Open questions from the Phase 4 plan, section 3:**
-  - Should the fused plan+SQL mode be tried if the quota binds?
+  free/local first. (Later: the chat translates cited reviews for display with flash-lite,
+  see ADR-0018. The index and the agent still use Portuguese.)
+- **Open questions from the Phase 4 plan, section 3** (superseded):
+  - Should the fused plan+SQL mode be tried if the quota binds? Still open; see §7.
   - Phase 5 must serialise agent calls, because the shared psycopg connection and the MPS models
-    are not thread-safe.
+    are not thread-safe. Resolved in Phase 5: the API holds one lock (ADR-0012).
 
 - **Latency profile (2026-12-11, 8 Gemini calls, `a02`, `a07`, `a12`):**
   - The first search after startup took 9.3 s, because it loads the embedding model and the reranker.
@@ -218,9 +238,12 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
 
 ## 7. Next steps, in order
 
-1. Phase 6 is committed (`751dac6`).
-2. Phase 7: architecture and results docs.
-3. Optional:
+1. Phases 0 to 7 are done and pushed.
+2. The user may add a Langfuse trace screenshot as `docs/assets/langfuse-trace.*` and link it
+   from the README.
+3. Check on GitHub that the Mermaid diagrams in `docs/architecture.md` render, and that the
+   `tests` workflow passes.
+4. Optional:
    - fused plan+SQL call to save about 1.1 s on SQL questions;
    - Langfuse datasets;
    - a ragas library comparison on 2 samples.
@@ -282,3 +305,99 @@ Waves: 1 = T1, T2, T3, T4 · 2 = T5, T6, T7, T8 · 3 = T9, T10, T11 · 4 = T12 (
     fixing a04 (the SQL date rule) and a13 (quotes in the language check).
   - The Gemma judge needed its own 180 s timeout and a 4096-token output cap.
   - Full suite: 629 passed. Committed and pushed as `751dac6` with user approval. Next: Phase 7.
+- **2026-12-11, Claude Opus 5.5, chat USD display (user request, outside the Phase 7 plan)**
+  - The chat now shows money in USD. It multiplies BRL amounts by a fixed rate,
+    `USD_PER_BRL` (default 0.18, a recent rate chosen by the user). The change is in
+    `scripts/chat.py`, `config.py` and `.env.example`.
+  - Display only. The data, the agent's answer text, the history sent to the API, the checks
+    and the evals all stay in BRL. Raw SQL tables are captioned as BRL.
+  - Known gaps: R$ amounts without two decimals (e.g. "R$13 million") are not converted.
+    `docs/assets/chat.webp` still shows R$.
+  - Tests: 2 new and 1 updated in `tests/test_chat.py`. Full suite: 732 passed. Not committed.
+- **2026-12-11, Claude Opus 5.5, unreadable review sources and translation (user report)**
+  - **Issue:** in the chat's sources panel, cited customer reviews were almost invisible.
+    They were also shown only in Portuguese.
+  - **Cause:** the `.st-key-sources pre span` rule in `scripts/chat.css` gives SQL code
+    near-white text (`#edeaff`). `st.text` output matched that rule too.
+  - **Fix:** a new CSS rule for `[data-testid="stText"]` in the sources panel uses dark ink.
+  - **Translation:** new `src/warehouse_agent/translate.py` (`Translator`) and an API endpoint,
+    `POST /translate`. Both chosen by the user.
+    - Gemma (`gemma-4-31b-it`, the judge model) runs through the Gemini API in compat mode.
+    - It makes 1 call per answer that cites reviews, batching every cited review.
+    - It runs only when that answer's sources are shown. The result is cached on the turn and
+      in an in-memory cache in the API.
+  - **Display:** the chat shows the English text, the Portuguese original below it in muted
+    italics, and the review's score, date, category and state as a caption.
+  - **Failure handling:** if translation fails, the chat shows the original with a caption.
+    It never blocks the answer.
+  - **Scope:** display only. The agent, its checks and evals never see the translations.
+  - **Settings:** `TRANSLATE_REVIEWS`, `TRANSLATE_MODEL`, `TRANSLATE_COMPAT`,
+    `TRANSLATE_MAX_TOKENS`, `TRANSLATE_TIMEOUT_SECONDS`, `TRANSLATE_MAX_ITEMS`,
+    `TRANSLATE_MAX_CHARS`.
+  - **Tests:** 8 new in `tests/test_translate.py`. Full suite: 740 passed.
+  - **Not done:** not tried live yet, not committed. `docs/architecture.md` and the README do
+    not mention `/translate` yet. Add an ADR (0018) with the Phase 7 wrap-up.
+- **2026-12-11, Claude Opus 5.5, chat text invisible in dark mode (user report)**
+  - **Issue:** the user's question bubble and the "Warehouse" label were almost invisible.
+  - **Cause:** with the operating system in dark mode, Streamlit switches to its dark theme and
+    draws light text. The glass design is light-only, so that text vanished on the light panels.
+    This was probably also behind the faint review text.
+  - **Fix:** new `.streamlit/config.toml` pins `[theme] base = "light"`. `scripts/chat.css`
+    also gives the conversation text, the "Warehouse" label and the title explicit dark ink.
+  - **Check:** a headless Chromium screenshot taken with a dark colour scheme reads correctly.
+    Not committed.
+- **2026-12-11, Claude Opus 5.5, translation caching (user request)**
+  - **Issue:** new questions in the same conversation triggered new `/translate` requests.
+  - **Chat:** `st.session_state.review_translations` keeps translations for the whole
+    conversation, keyed by review citation. Answer refs (R1, R2, ...) are renumbered per
+    answer, so the key is the citation, not the ref.
+    - Only reviews not yet translated are sent.
+    - If every cited review is known, no request is made.
+    - "New chat" clears the cache.
+  - **API:** `TranslationCache` in `translate.py` keeps an in-memory LRU plus a disk cache at
+    `TRANSLATE_CACHE_DIR` (default `.cache/translate`, gitignored).
+    - It is keyed by sha256 of model, prompt version and text, so it survives API restarts.
+    - Each request logs "Review translation: N cached, M sent to the model".
+  - **Logging:** `api.py` now attaches an INFO handler to the `warehouse_agent` logger when the
+    host has not configured logging. Before this, uvicorn hid the package's INFO lines,
+    including the Phase 6 retry logs.
+  - **Tests:** 3 new. Full suite: 743 passed. Not committed.
+- **2026-12-11, Claude Opus 5.5, translation speed: Gemma + prefetch tested live (user choice)**
+  - **Built:** `TRANSLATE_PREFETCH` (default true). After `/ask` answers, the API starts
+    translating the cited reviews in a background thread.
+    - `Translator` tracks texts already being translated. A second request waits for that
+      call instead of making another.
+    - The chat and the API share `review_texts()`, so they send the same texts and the
+      cache matches.
+    - 4 new tests. Full suite: 747 passed.
+  - **Live test** (scratch script, test APIs on 8003/8004, empty caches):
+    - Prefetch off: answer 7.5 s, then the translation of 8 reviews took 54 s (one 503 retry).
+    - Prefetch on: answer 17.6 s. The prefetch call timed out at 90 s. The chat request
+      waited on it as designed, and got nothing back.
+    - Same 8 reviews, direct calls: `gemma-4-31b-it` took 51.4 s (8/8 translated).
+      `gemma-4-26b-a4b-it` took 44.9 s and returned invalid output.
+    - Live calls used: about 2–8 flash-lite and 4 Gemma.
+  - **Conclusion:** Gemma on the free API takes 45–90 s per batch. Prefetch hides only the
+    seconds a user spends reading the answer, so it cannot make Gemma fast.
+  - **Known gap:** if the call being waited on fails, the waiting request returns nothing
+    instead of trying again itself.
+  - **Next:** the user decides between flash-lite and a local MarianMT model. Not committed.
+- **2026-12-11, Claude Opus 5.5, translation switched to flash-lite (user choice)**
+  - **New defaults:** `TRANSLATE_MODEL=gemini-3.5-flash-lite`, new
+    `TRANSLATE_THINKING_LEVEL=minimal`, `TRANSLATE_COMPAT=false`,
+    `TRANSLATE_TIMEOUT_SECONDS=30` (was 90). Prefetch stays on.
+  - **Live:** 1 call translated the same 8 reviews in 3.5 s (8/8). Gemma 31B took 51.4 s.
+  - **Cost:** translation now uses the same daily quota as the answers. That is 1 extra call
+    per answer that cites reviews not seen before.
+  - **Gap closed:** if the request being waited on fails, the waiting request now tries once
+    itself.
+  - **Tests:** 2 new. Full suite: 749 passed. Not committed.
+- **2026-12-11, Claude Opus 5.5, Phase 7 finished**
+  - T9 done:
+    - README status, roadmap tick, CI badge, and notes on USD display and translation;
+    - `architecture.md` updated (D1, component table, settings, known limits);
+    - ADR-0018 written, covering the chat display changes;
+    - `docs/assets/chat.webp` retaken, now showing US$;
+    - stale tracker entries fixed (section headings, the T10 row, old open questions).
+  - Committed and pushed with user approval (one commit: Phase 7 docs plus the chat changes from
+    user testing).
