@@ -25,8 +25,8 @@ Repo: GitHub `chireg/ask-the-warehouse` (public), branch `main`.
 | 1 | Ingestion: CSVs to DuckDB; reviews and docs to pgvector | Done | `b2e995a` |
 | 2 | Retrieval: vector, BM25, hybrid, reranker | Done | `bbd41dd` |
 | 3 | Text-to-SQL tool with guardrails | Done | `c8c980e` |
-| 4 | LangGraph agent | **Done, awaiting commit approval** | — |
-| 5 | FastAPI + Streamlit UI | Done locally, awaiting commit approval | — |
+| 4 | LangGraph agent | Done | `d74be66` |
+| 5 | FastAPI + Streamlit UI | Done | `d74be66` |
 | 6 | Langfuse tracing + RAGAS evaluation | Not started | — |
 | 7 | Architecture docs, design decisions, results | Not started | — |
 
@@ -81,7 +81,7 @@ Test suite: **470 passed** (`uv run pytest -q`).
    with median/p95 latency of 7.0/16.4 s. Case `a14` failed the total GMV numeric check.
 5. README update: **done**. Added agent usage, behavior, call and token estimates,
    and evaluation results. Marked Phase 4 complete in the roadmap.
-6. Commit Phase 4: **NOT DONE**. Ask the user first.
+6. Commit Phase 4: **done** in `d74be66`, together with Phase 5.
 
    Files to commit:
    - modified: `README.md`, `.env.example`, `pyproject.toml`, `uv.lock`, `scripts/check_services.py`,
@@ -168,10 +168,9 @@ Test suite: **470 passed** (`uv run pytest -q`).
 
 ## 7. Next steps, in order
 
-1. Obtain approval to commit and push Phases 4 and 5 to `main`.
-2. Phase 6: a `LangfuseTracer` implementing the `Tracer` protocol in `agent/trace.py`, and RAGAS
+1. Phase 6: a `LangfuseTracer` implementing the `Tracer` protocol in `agent/trace.py`, and RAGAS
    on `AgentResult.contexts()`.
-3. Phase 7: architecture and results docs.
+2. Phase 7: architecture and results docs.
 
 ## 8. Session log (newest last)
 
@@ -216,5 +215,5 @@ Test suite: **470 passed** (`uv run pytest -q`).
     keys or account IDs; `.env` is git-ignored.
   - Reviewed Phase 5 briefly. The API and chat bind to 127.0.0.1, the API serialises agent calls
     with a lock, and requests use strict pydantic models.
-  - Next: the user approves the commit and push of Phases 4 and 5, as two commits. Then plan
-    Phase 6.
+  - With the user's approval, committed Phases 4 and 5 in one commit and pushed it (`d74be66`).
+  - Next: plan Phase 6 (Langfuse tracing and RAGAS).
