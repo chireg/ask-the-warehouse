@@ -1,0 +1,19 @@
+# Secrets
+.env
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Data (download with scripts/download_data.py; DuckDB file is rebuilt by ingestion)
+data/raw/
+data/*.duckdb
+data/*.duckdb.wal
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/
