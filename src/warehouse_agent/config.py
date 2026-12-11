@@ -33,8 +33,11 @@ class Settings(BaseSettings):
     anthropic_workspace_id: str | None = None
     anthropic_service_account_id: str | None = None
 
-    # Embeddings
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    # Embeddings. The vector column is sized from embedding_dim, so changing the model
+    # means changing the dimension too and re-running ingestion.
+    embedding_model: str = "intfloat/multilingual-e5-base"
+    embedding_dim: int = Field(default=768, gt=0)
+    embedding_batch_size: int = Field(default=64, gt=0)
 
     # Storage
     raw_data_dir: Path = PROJECT_ROOT / "data" / "raw"
