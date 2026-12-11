@@ -111,6 +111,21 @@ def gemini_auth() -> str:
     return f"API key works, model {model.name} available"
 
 
+def agent_graph() -> str:
+    from warehouse_agent.agent.agent import Agent
+    from warehouse_agent.llm import FakeLLM
+
+    # FakeLLM([]) raises if called, so this check can never reach a provider.
+    agent = Agent.from_settings(llm=FakeLLM([]))
+    try:
+        detail = f"graph ok, {len(agent.categories)} categories, {len(agent.knowledge_sections)} doc sections"
+        if agent.warnings:
+            detail += "; retrieval unavailable" if any("retrieval" in w for w in agent.warnings) else f"; {agent.warnings[0]}"
+        return detail
+    finally:
+        agent.close()
+
+
 def main() -> int:
     s = get_settings()
     llm_check = {
@@ -122,6 +137,7 @@ def main() -> int:
         check("DuckDB warehouse (guarded)", warehouse_sql),
         check("Postgres + pgvector", pgvector),
         check("Langfuse", langfuse),
+        check("Agent graph (no LLM)", agent_graph),
         check(f"{llm_check[0]} (LLM_PROVIDER={s.llm_provider})", llm_check[1]),
     ]
     return 0 if all(results) else 1

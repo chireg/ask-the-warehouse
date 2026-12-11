@@ -95,6 +95,26 @@ class Settings(BaseSettings):
     # DuckDB memory cap for the sandboxed connection.
     sql_memory_limit: str = "2GB"
 
+    # Agent (Phase 4)
+    # Hard cap on LLM calls per question, SQL tool included.
+    agent_max_llm_calls: int = Field(default=4, ge=1, le=10)
+    agent_review_k: int = Field(default=8, ge=1, le=20)
+    agent_knowledge_k: int = Field(default=3, ge=0, le=10)
+    agent_sql_preview_rows: int = Field(default=20, ge=1, le=200)
+    agent_max_cell_chars: int = Field(default=80, ge=10, le=1000)
+    agent_review_max_chars: int = Field(default=300, ge=50, le=2000)
+    agent_knowledge_max_chars: int = Field(default=800, ge=100, le=5000)
+    agent_max_evidence_chars: int = Field(default=12000, ge=1000, le=100_000)
+    agent_history_turns: int = Field(default=3, ge=0, le=10)
+    agent_max_question_chars: int = Field(default=1000, ge=50, le=10_000)
+    # Output caps, including thinking tokens.
+    agent_plan_max_tokens: int = Field(default=1024, gt=0, le=65536)
+    agent_answer_max_tokens: int = Field(default=2048, gt=0, le=65536)
+
+    # Browser chat client
+    api_base_url: str = "http://127.0.0.1:8000"
+    api_timeout_seconds: float = Field(default=300.0, gt=0)
+
     # Observability
     langfuse_host: str = "http://localhost:3000"
     langfuse_public_key: str | None = None

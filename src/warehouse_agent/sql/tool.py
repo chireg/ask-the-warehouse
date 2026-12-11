@@ -226,7 +226,12 @@ class SqlTool:
                 out.append(c)
         return out, warnings
 
-    def ask(self, question: str) -> SqlResult:
+    def ask(self, question: str, *, llm: LLM | None = None) -> SqlResult:
+        """Generate, guard and run SQL for `question`.
+
+        `llm` overrides the tool's own LLM for this call only (e.g. a budget-wrapped LLM).
+        """
+        llm = llm or self.llm
         start = time.perf_counter()
         warnings = list(self.warnings)
         citations: list[str] = []
@@ -251,7 +256,7 @@ class SqlTool:
 
         if not question or not question.strip():
             return fail("empty question", "validation")
-        if self.llm is None:
+        if llm is None:
             return fail("no LLM configured", "llm")
 
         chunks, ctx_warnings = self._context(question)
@@ -268,7 +273,7 @@ class SqlTool:
             prompt = user if attempt == 1 else user + repair_block(prev_sql, prev_err)
             try:
                 llm_calls += 1
-                resp = self.llm.complete(
+                resp = llm.complete(
                     system, prompt, schema=SQL_OUTPUT_SCHEMA, max_tokens=self.max_output_tokens
                 )
             except LLMError as e:

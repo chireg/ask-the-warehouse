@@ -5,7 +5,7 @@ A chat assistant that answers business questions about a Brazilian e-commerce ma
 combines **text-to-SQL** over structured tables with **retrieval-augmented generation (RAG)**
 over ~100k free-text customer reviews and a set of metric definitions, and it cites its sources.
 
-> Status: work in progress. Phases 0, 1, 2 (retrieval) and 3 (text-to-SQL) are done.
+> Status: the warehouse agent is available through the CLI, local API and browser chat.
 
 ## Stack
 
@@ -194,6 +194,130 @@ Limits: the 20 questions were written by the plan author; one run of a nondeterm
 means ±1 to 2 questions is noise; and execution accuracy does not catch a right number reached
 for the wrong reason.
 
+## Agent
+
+The LangGraph planner chooses how to answer each question.
+
+```mermaid
+flowchart LR
+    Plan -->|sql or both| SQL
+    Plan -->|retrieval| Retrieve
+    Plan -->|none or planner failure| Finish
+    SQL -->|both or retrieval fallback| Retrieve
+    SQL -->|sql| Answer
+    Retrieve --> Answer
+    Answer --> Check
+    Check --> Finish
+```
+
+The SQL route answers quantitative questions from DuckDB. The retrieval route searches
+customer reviews and metric documentation. The combined route runs SQL first and can use
+its result to filter reviews. The `none` route handles off-topic questions, requests outside
+the dataset, and questions that need clarification.
+
+| Route | Typical calls | Maximum calls at defaults | Estimated input tokens | Estimated output tokens |
+|---|---:|---:|---:|---:|
+| `none` | 1 | 1 | 1.6k | 150 |
+| `retrieval` | 2 | 2 | 4.1k | 550 |
+| `sql` | 3 | 4 | 5.1k | 570 |
+| `both` | 3 | 4 | 6.7k | 720 |
+
+Estimates assume no SQL repair. A repair adds about 2.2k input tokens. The default
+`AGENT_MAX_LLM_CALLS=4` reserves one call for answer generation. Transport retries
+are reported separately.
+
+Answers cite SQL as `[S1]`, knowledge chunks as `[K1]`, and reviews as `[R1]`, with
+numbered references for additional chunks and reviews. The checker removes unknown
+references and flags unsupported numbers. By default, the answer prompt sees up to
+20 SQL rows, 80 characters per cell, 300 text characters per review, and 800 characters
+per knowledge chunk, with a 12,000-character evidence cap.
+
+The caller supplies conversation history. The planner uses the last three turns by
+default to resolve follow-ups. If answer generation fails or runs out of budget, the
+agent can return a partial answer from available evidence. With no evidence, it returns
+a structured error or an unanswerable result depending on whether a tool failed.
+
+```python
+from warehouse_agent.agent import Turn, ask
+
+first = ask("What is the late delivery rate?")
+follow_up = ask("How does that vary by state?", history=[Turn(first.question, first.answer)])
+print(follow_up.answer)
+print(follow_up.citations)
+```
+
+### Evaluation
+
+```bash
+uv run python scripts/eval_agent.py --dry-run
+uv run python scripts/eval_agent.py --route-only --delay 4
+uv run python scripts/eval_agent.py --max-calls 60 --delay 5
+```
+
+The dry run makes zero model calls. On the 20-question
+[golden set](eval/agent_golden.jsonl), Gemini Flash-Lite produced an acceptable route and
+matched the preferred route on all 20 questions. The routing run used 20 calls, 28,084
+input tokens, and 2,597 output tokens, with a median latency of 1.5 seconds.
+
+| Smoke question | Route | Calls | Latency | Result |
+|---|---|---:|---:|---|
+| Late delivery rate | SQL | 3 | 15.5 s | 6.77% with SQL citation |
+| Late-delivery complaints | Retrieval | 2 | 11.6 s | Eight review citations |
+| Weather | None | 1 | 1.4 s | Off-topic reply |
+
+Routing scores measure tool selection. The smoke run covers three questions, and
+the golden set uses expected answers and citation checks to spot regressions.
+
+The full evaluation on 2026-12-11 used `gemini-3.5-flash-lite`.
+
+| Metric | Result |
+|---|---:|
+| Questions passed | 19/20 (95%) |
+| Accepted and preferred routes | 20/20 each (100%) |
+| LLM calls | 47 (2.35 mean, 3 max per question) |
+| Input / output tokens | 59,110 / 5,330 |
+| Unknown reference / uncited rates | 0% / 0% |
+| Median / p95 latency | 7.0 s / 16.4 s |
+
+The total GMV question (`a14`) failed the numeric check against the expected
+13,494,400.74. A subsequent logged replay exposed precision loss in the SQL evidence:
+the model saw `1.34944e+07`. After preserving float precision in the evidence, a
+single-case replay returned R$13,494,400.74. The table reports the original full run.
+
+To inspect a case, append `--ids a14 --log /tmp/agent-eval.jsonl` to the full-eval
+command. Each JSON line records the expected values, score, generated SQL, raw rows,
+evidence text, and answer for one completed case.
+
+## Browser chat and API
+
+After setup and ingestion, start the API and UI in separate terminals from the repo root.
+
+```bash
+uv run uvicorn warehouse_agent.api:app --host 127.0.0.1 --port 8000 --workers 1
+```
+
+```bash
+uv run streamlit run scripts/chat.py --server.address 127.0.0.1 --server.port 8501
+```
+
+Open [the chat](http://127.0.0.1:8501) to explore the labeled GMV example, ask a
+follow-up, or start a new chat. The example loads locally without a model call.
+The Sources panel shows the selected answer's SQL and cited evidence, and stacks
+below the conversation on smaller screens.
+The UI keeps conversation history in the Streamlit session and sends recent turns
+with follow-ups. Set `API_BASE_URL` and `API_TIMEOUT_SECONDS` in `.env` to change
+the UI's connection settings.
+
+The API initializes the agent on the first question and handles one question at
+a time so requests can safely share the retriever and local models. Opening the UI
+or checking `GET /health` uses zero LLM calls. Submitting a question can use up
+to four calls by default, plus transport retries.
+
+`POST /ask` accepts JSON such as
+`{"question":"What is GMV?","history":[]}`. Each history item has a `question` and
+an `answer`. The response includes the answer, status, citations, evidence, SQL
+result when available, and model usage. See the [local API docs](http://127.0.0.1:8000/docs).
+
 ## Project layout
 
 ```
@@ -212,7 +336,7 @@ tests/                 pytest suite
 - [x] Phase 1: ingestion (CSVs to DuckDB; reviews and docs to pgvector)
 - [x] Phase 2: retrieval (vector, BM25, hybrid + reranker)
 - [x] Phase 3: text-to-SQL tool with guardrails
-- [ ] Phase 4: LangGraph agent
-- [ ] Phase 5: FastAPI + Streamlit UI
+- [x] Phase 4: LangGraph agent
+- [x] Phase 5: FastAPI + Streamlit UI
 - [ ] Phase 6: Langfuse tracing + RAGAS evaluation
 - [ ] Phase 7: architecture, design decisions, results

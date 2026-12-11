@@ -31,7 +31,7 @@ class LLMError(RuntimeError):
 
     def __init__(
         self,
-        kind: Literal["rate_limit", "auth", "refusal", "bad_output", "api", "config"],
+        kind: Literal["rate_limit", "auth", "refusal", "bad_output", "api", "config", "budget"],
         message: str,
     ):
         super().__init__(f"{kind}: {message}")

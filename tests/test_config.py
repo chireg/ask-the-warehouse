@@ -166,3 +166,25 @@ def test_bad_sql_and_llm_values_rejected(monkeypatch, name, value):
 def test_gemini_thinking_level_accepts_high(monkeypatch):
     monkeypatch.setenv("GEMINI_THINKING_LEVEL", "high")
     assert make().gemini_thinking_level == "high"
+
+
+def test_agent_defaults():
+    s = Settings(_env_file=None)
+    assert s.agent_max_llm_calls == 4
+    assert s.agent_review_k == 8
+    assert s.agent_knowledge_k == 3
+    assert s.agent_sql_preview_rows == 20
+    assert s.agent_max_cell_chars == 80
+    assert s.agent_review_max_chars == 300
+    assert s.agent_knowledge_max_chars == 800
+    assert s.agent_max_evidence_chars == 12000
+    assert s.agent_history_turns == 3
+    assert s.agent_max_question_chars == 1000
+    assert s.agent_plan_max_tokens == 1024
+    assert s.agent_answer_max_tokens == 2048
+
+
+@pytest.mark.parametrize("kw", [{"agent_max_llm_calls": 0}, {"agent_review_k": 21}])
+def test_agent_bounds(kw):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **kw)

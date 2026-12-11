@@ -1,0 +1,126 @@
+:root {
+  --ink: #111438;
+  --muted: #444d70;
+  --accent: #3627bf;
+  --edge: rgba(255,255,255,.84);
+  --glass-shadow: inset 0 1px 2px white, inset 0 -1px 3px #ffffff96, 0 12px 36px -18px #3d468477;
+}
+.stApp {
+  color-scheme: light;
+  color: var(--ink);
+  background: #e7ebfc var(--glass-wallpaper) center / cover fixed no-repeat;
+  font-family: "Avenir Next", "Segoe UI", sans-serif;
+}
+[data-testid="stHeader"], [data-testid="stToolbar"] {display:none}
+[data-testid="stMainBlockContainer"] {
+  max-width: 1600px;
+  padding: clamp(1rem,3vw,3rem) clamp(1rem,3vw,3.25rem) 2rem;
+}
+.stApp :is(h1,h2,h3,p,summary,label) {color: var(--ink)}
+.st-key-topbar, .st-key-sources, .st-key-composer {
+  border: 1px solid var(--edge);
+  background: linear-gradient(115deg,#ffffffad,#ffffff59);
+  backdrop-filter: blur(18px) saturate(130%);
+  -webkit-backdrop-filter: blur(18px) saturate(130%);
+  box-shadow: var(--glass-shadow);
+}
+.st-key-topbar {border-radius: 3rem; padding: .6rem clamp(1rem,2.2vw,2.25rem)}
+.st-key-topbar [data-testid="stHorizontalBlock"] {align-items:center;flex-wrap:nowrap}
+.st-key-topbar [data-testid="stColumn"]:first-child {flex:1 1 auto;min-width:0}
+.st-key-topbar [data-testid="stColumn"]:last-child {flex:0 0 auto;width:auto;min-width:0}
+.glass-brand,.glass-warehouse {display:flex;align-items:center;gap:.85rem;font-weight:750;letter-spacing:-.04em}
+.glass-brand {font-size:clamp(1.15rem,2.1vw,2.1rem);line-height:1.2}
+.glass-brand-mark,.glass-warehouse-mark {display:inline-block;position:relative;width:1.35em;height:1.35em;flex:none}
+.glass-brand-mark::before,.glass-brand-mark::after,.glass-warehouse-mark::before,.glass-warehouse-mark::after {
+  content:"";position:absolute;left:18%;top:13%;width:64%;height:64%;
+  border:2px solid #392eac;transform:rotate(-35deg) skew(20deg,8deg);
+}
+.glass-brand-mark::after,.glass-warehouse-mark::after {top:34%}
+.glass-warehouse-mark::before,.glass-warehouse-mark::after {background:#8884ff36}
+.st-key-topbar button,.st-key-conversation button {
+  border-radius:999px; color:var(--accent);border:1px solid var(--edge);background:#ffffffa8;
+  min-height:44px;padding:.45rem 1rem;font-weight:600;
+}
+.st-key-workspace {padding:clamp(.5rem,1.4vw,1.25rem) clamp(0rem,1.5vw,1.5rem) 0}
+.st-key-workspace > [data-testid="stHorizontalBlock"] {gap:clamp(1.5rem,4vw,4rem);align-items:flex-start}
+.glass-breadcrumb {font-size:.96rem;color:var(--muted);margin:0 0 1.1rem}
+.glass-breadcrumb strong {color:var(--ink)}
+.st-key-conversation {min-height: min(59vh,680px)}
+.st-key-conversation [data-testid="stChatMessage"] {
+  background:transparent;padding:.75rem 0;gap:0;min-width:0;color:var(--ink);
+}
+.st-key-conversation [data-testid^="stChatMessageAvatar"] {display:none}
+.st-key-conversation [data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {
+  background:linear-gradient(115deg,#dddffcde,#c7bbffe0);width:fit-content;max-width:94%;
+  margin-left:auto;border-radius:1.15rem;padding:.9rem 1.25rem;box-shadow:inset 0 1px 1px #fff9;
+}
+.st-key-conversation [data-testid="stText"] {font-family:inherit;font-size:1rem;color:var(--ink)}
+.glass-warehouse {font-size:1.3rem;margin:.35rem 0}
+.glass-metric {font-size:clamp(2rem,4.2vw,4.2rem);font-weight:740;letter-spacing:-.06em;line-height:1.1;
+  font-variant-numeric: tabular-nums;overflow-wrap:anywhere;color:var(--ink)}
+.glass-ref {font-size:.95rem;color:var(--accent);letter-spacing:0;white-space:nowrap}
+.st-key-conversation [data-testid="stMarkdownContainer"] p {font-size:1.07rem;line-height:1.65}
+.st-key-sources {border-radius:2rem;padding:clamp(1rem,2vw,2rem);min-width:0}
+.st-key-sources h2 {font-size:1.65rem;letter-spacing:-.045em;padding-top:0}
+.st-key-sources details {border:1px solid #fff9;background:#f8f9ff9c;border-radius:1rem;overflow:hidden}
+.st-key-sources summary {min-height:44px;font-weight:650}
+.st-key-sources details[open] > summary {background:linear-gradient(100deg,#e1e1ff,#eaf4ffb0);border-inline-start:4px solid #7162df}
+.st-key-sources pre,.st-key-sources [data-testid="stCodeBlock"] {background:#202144;color:#eef0ff;border-radius:.75rem}
+.st-key-sources pre code,.st-key-sources pre span {color:#edeaff}
+.st-key-sources pre .token.keyword {color:#80e4eb}
+.glass-sql-scalar {background:#ffffffa8;border-radius:.65rem;padding:.7rem;font-variant-numeric:tabular-nums}
+.st-key-composer {border-radius:2rem;padding:.28rem .45rem;}
+.st-key-composer [data-testid="stChatInput"] {align-items:stretch}
+.st-key-composer [data-testid="stChatInput"] > div {
+  width:100%;border-radius:2rem;background:transparent;border-color:transparent;
+}
+.st-key-composer [data-testid="stChatInput"] > div > div:has(textarea) {
+  flex-direction:row;align-items:center;
+}
+.st-key-composer [data-testid="stChatInput"] > div > div > div:has(textarea) {
+  flex:1;min-width:0;
+}
+.st-key-composer [data-testid="stChatInput"] > div > div > div:has(button) {
+  flex:none;width:auto;
+}
+.st-key-composer textarea {background:transparent;color:var(--ink)}
+.st-key-composer textarea::placeholder {color:#515878}
+.st-key-composer [data-testid="stChatInputSubmitButton"] {
+  color:white;background:var(--accent);border-radius:50%;height:44px;width:44px;
+}
+.st-key-composer:focus-within {outline:2px solid var(--accent);outline-offset:2px}
+.stApp :is(button,a,summary):focus-visible {outline:3px solid var(--accent);outline-offset:2px}
+@media (max-width:750px) {
+  [data-testid="stMainBlockContainer"] {padding: .85rem .8rem 1.25rem}
+  .st-key-topbar {padding:.4rem .75rem}
+  .glass-brand {gap:.45rem;font-size:1rem}
+  .st-key-topbar button {padding:.25rem .65rem}
+  .st-key-workspace {padding:.35rem 0}
+  .st-key-workspace > [data-testid="stHorizontalBlock"] {flex-direction:column;gap:1.1rem}
+  .st-key-workspace > [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {width:100%;flex:auto}
+  .st-key-conversation {min-height:0}
+  .st-key-sources {border-radius:1.4rem}
+  .glass-metric {font-size:clamp(1.9rem,8vw,3rem)}
+}
+@media (prefers-reduced-transparency:reduce) {
+  .st-key-topbar,.st-key-sources,.st-key-composer {background:#f1f3ff;backdrop-filter:none}
+}
+.glass-brand {margin:0;padding:0!important}
+.glass-breadcrumb {display:flex;align-items:center;gap:.85rem}
+.glass-sql-scalar {display:flex;justify-content:space-between;align-items:center;gap:1rem;margin:0}
+.glass-sql-scalar dt {font-weight:650}
+.glass-sql-scalar dd {margin:0;text-align:end}
+.st-key-conversation a {color:var(--accent)}
+@media(min-width:751px) {
+  .st-key-sources {margin-top:3rem}
+  .glass-source-jump {display:none}
+}
+.glass-example {font-size:.8rem;color:var(--muted);font-weight:550}
+.glass-metric a {vertical-align:middle;font-weight:650;text-decoration:none}
+.glass-brand,.glass-warehouse,.glass-metric {
+  font-family: "Avenir Next", "Segoe UI", Arial, sans-serif;
+  font-weight: 650;
+}
+.glass-brand {letter-spacing:-.035em}
+.glass-metric {letter-spacing:-.045em}
+.st-key-sources pre code {white-space:pre-wrap;overflow-wrap:anywhere}

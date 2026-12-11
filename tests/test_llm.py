@@ -238,3 +238,9 @@ def test_fake_llm():
         fake.complete("s", "p")
     assert fake.calls[0] == {"system": "s", "prompt": "p", "schema": SCHEMA, "max_tokens": 5}
     assert len(fake.calls) == 5
+
+
+def test_budget_error_kind():
+    e = LLMError("budget", "x")
+    assert e.kind == "budget"
+    assert str(e).startswith("budget:")

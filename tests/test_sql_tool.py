@@ -102,6 +102,29 @@ def test_llm_error(warehouse):
     assert r.llm_calls == 0
 
 
+def test_llm_override_wins(warehouse):
+    tool, own = make(warehouse, [])
+    other = FakeLLM([ans("SELECT 1 AS x")])
+    r = tool.ask("q", llm=other)
+    assert r.ok
+    assert r.rows == [[1]]
+    assert len(other.calls) == 1
+    assert len(own.calls) == 0
+
+
+def test_llm_override_budget_error(warehouse):
+    tool, _ = make(warehouse, [])
+    r = tool.ask("q", llm=FakeLLM([LLMError("budget", "cap")]))
+    assert r.error_kind == "llm"
+    assert "budget" in r.error
+
+
+def test_override_with_no_tool_llm(warehouse):
+    tool = SqlTool(warehouse, None, pinned=[PINNED], knowledge=fake_knowledge)
+    r = tool.ask("q", llm=FakeLLM([ans("SELECT 1 AS x")]))
+    assert r.ok
+
+
 def test_bad_output_then_valid(warehouse):
     tool, fake = make(warehouse, ["not json", ans("SELECT 1 AS x")])
     r = tool.ask("q")
