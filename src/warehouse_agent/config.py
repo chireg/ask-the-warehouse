@@ -8,6 +8,7 @@ need config; it is cached, so the .env file is read once per process.
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,7 +24,15 @@ class Settings(BaseSettings):
         env_ignore_empty=True,  # a blank `KEY=` line means "not set", not ""
     )
 
-    # LLM. Auth is Workload Identity Federation (WIF); an API key also works.
+    # LLM provider. "gemini" uses Google's free API tier (rate-limited; free-tier prompts
+    # may be used by Google to improve its products). "anthropic" is paid per token.
+    llm_provider: Literal["gemini", "anthropic"] = "gemini"
+
+    # Gemini: API key from Google AI Studio.
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.5-flash"
+
+    # Anthropic. Auth is Workload Identity Federation (WIF); an API key also works.
     anthropic_model: str = "claude-opus-5-5"
     anthropic_api_key: SecretStr | None = None
     anthropic_federation_rule_id: str | None = None

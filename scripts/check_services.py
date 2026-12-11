@@ -3,7 +3,8 @@
     uv run python scripts/check_services.py
 
 Checks: raw CSVs present, Postgres reachable with pgvector installed, Langfuse healthy
-and accepting our API keys, Anthropic credential (WIF or API key) accepted by the API. Exits non-zero if any check fails.
+and accepting our API keys, and the LLM provider chosen by LLM_PROVIDER (Gemini API key, or
+Anthropic WIF / API key) accepted by its API. Exits non-zero if any check fails.
 """
 
 import sys
@@ -74,12 +75,29 @@ def anthropic_auth() -> str:
     return f"{mode} auth works, model {model.id} available"
 
 
+def gemini_auth() -> str:
+    s = get_settings()
+    if not (s.gemini_api_key and s.gemini_api_key.get_secret_value()):
+        raise RuntimeError("GEMINI_API_KEY not set: create one at https://aistudio.google.com/apikey")
+    # Looking up the model costs nothing and proves the key works and the model id exists.
+    from google import genai
+
+    client = genai.Client(api_key=s.gemini_api_key.get_secret_value())
+    model = client.models.get(model=s.gemini_model)
+    return f"API key works, model {model.name} available"
+
+
 def main() -> int:
+    s = get_settings()
+    llm_check = {
+        "gemini": ("Gemini auth", gemini_auth),
+        "anthropic": ("Anthropic auth", anthropic_auth),
+    }[s.llm_provider]
     results = [
         check("Raw CSVs", raw_csvs),
         check("Postgres + pgvector", pgvector),
         check("Langfuse", langfuse),
-        check("Anthropic auth", anthropic_auth),
+        check(f"{llm_check[0]} (LLM_PROVIDER={s.llm_provider})", llm_check[1]),
     ]
     return 0 if all(results) else 1
 

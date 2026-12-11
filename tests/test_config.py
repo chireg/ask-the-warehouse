@@ -109,3 +109,20 @@ def test_export_skips_blank_and_keeps_existing(clean_anthropic_env):
     assert os.environ["ANTHROPIC_FEDERATION_RULE_ID"] == "fdrl_test"
     assert os.environ["ANTHROPIC_ORGANIZATION_ID"] == "org-from-shell"
     assert "ANTHROPIC_API_KEY" not in os.environ
+
+
+def test_llm_provider_defaults_to_gemini():
+    s = make()
+    assert s.llm_provider == "gemini"
+    assert s.gemini_api_key is None
+
+
+def test_llm_provider_rejects_unknown(monkeypatch):
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(ValidationError):
+        make()
+
+
+def test_gemini_key_is_hidden_in_repr(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret")
+    assert "gemini-secret" not in repr(make())

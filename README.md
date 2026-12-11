@@ -14,7 +14,7 @@ over ~100k free-text customer reviews and a set of metric definitions, and it ci
 | Structured data | DuckDB                                                        |
 | Vector store    | Postgres 17 + pgvector                                        |
 | Embeddings      | multilingual-e5-base via sentence-transformers (local)        |
-| LLM             | Claude via the Anthropic API                                  |
+| LLM             | Gemini (free tier) by default; Claude optional (`LLM_PROVIDER`) |
 | Agent           | LangGraph                                                     |
 | API / UI        | FastAPI + Streamlit                                           |
 | Observability   | Langfuse v3 (self-hosted)                                     |
@@ -26,8 +26,8 @@ Requires [uv](https://docs.astral.sh/uv/) and a Docker runtime (OrbStack, Docker
 
 ```bash
 cp .env.example .env
-# Anthropic auth uses Workload Identity Federation: fill in ANTHROPIC_FEDERATION_RULE_ID,
-# ANTHROPIC_ORGANIZATION_ID and ANTHROPIC_IDENTITY_TOKEN_FILE (an API key also works).
+# LLM: set GEMINI_API_KEY (free, from https://aistudio.google.com/apikey), or set
+# LLM_PROVIDER=anthropic and use Anthropic Workload Identity Federation or an API key.
 # Generate the three Langfuse secrets with: openssl rand -hex 32
 uv sync                                  # installs Python 3.11+ and dependencies
 uv run python scripts/download_data.py   # ~43 MB download, no Kaggle account needed
