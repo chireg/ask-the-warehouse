@@ -401,3 +401,44 @@ Langfuse one); CI if the suite passes in a fresh clone.
     - stale tracker entries fixed (section headings, the T10 row, old open questions).
   - Committed and pushed with user approval (one commit: Phase 7 docs plus the chat changes from
     user testing).
+- **2026-12-12, Claude Opus 5.5, answer latency: backup request and fallback model (user request)**
+  - **Diagnosis:** from Langfuse traces of 8 chat questions (0 LLM calls to read them).
+    - Calls are small: about 1.5k tokens in, 50–450 out.
+    - The same call took 1.3–10.6 s. 5 of 15 calls had 503 retries.
+    - So the latency is free-tier variance, not this code.
+  - **Built** in `GeminiLLM`, agent only (`get_llm`); translation and the judge are unchanged:
+    - `GEMINI_FALLBACK_MODELS` (default `gemini-3.1-flash-lite`): on 429 or 5xx, switch at
+      once with no wait. The backoff applies only after the fallbacks are used up.
+    - `LLM_HEDGE_AFTER_SECONDS` (default 3): if no answer arrives by then, send the same
+      request to the first fallback model and keep the first answer.
+    - Both are recorded in `retry_reasons` (`fallback_http_<code>`, `hedge`) without using up
+      `LLM_MAX_RETRIES`. `LLMResponse.model` is the model that answered.
+    - 6 tests. Full suite: 759 passed.
+  - **Live eval** `p7-hedge`: 20/20 questions, 48 agent calls plus 16 extra requests (13
+    hedges, 3 fallbacks).
+    - Pass 17/20. Median 6.3 s, p95 12.5 s. Phase 6 was 5.0/12.2 s, but on another day, so this
+      is not a fair comparison.
+    - Hedged calls took 3.2–6.2 s (one took 11.6 s). Earlier today, slow calls took 7–10 s.
+    - Failures: a05 and a06 (main model, other SQL readings) and a14 (the SQL came from the
+      fallback model and used payments instead of item prices).
+  - **Not done:** a same-day baseline run with both off, for a fair comparison. Not committed.
+  - **Baseline attempts, both invalid:**
+    - `p7-baseline`: a DNS outage from a12 onwards. It also turned out that a blank
+      `GEMINI_FALLBACK_MODELS=` does not turn the fallback off, because of
+      `env_ignore_empty=True`. To turn it off, set it to the main model.
+    - `p7-baseline2`: OrbStack (Docker) stopped answering mid-run. Search failed from a08 and
+      Langfuse was unreachable. `docker compose ps` hung for more than 2 minutes.
+    - Added `LLM_HEDGE_SAME_MODEL` (default false) for the 2-second variant. 1 test. Full
+      suite: 760 passed.
+  - **Next:** restart OrbStack (user), then run the baseline and the 2-second same-model
+    variant back to back.
+  - **Fair comparison** after the OrbStack restart. Runs back to back, 47 agent calls each:
+    - `p7-baseline3`, both off: 19/20, median 3.5 s, p95 18.7 s. Slowest 48.2 s (a 429 wait).
+      4 retries.
+    - `p7-hedge2s`, backup to the main model after 2 s, fallback on: 20/20, median 3.1 s,
+      p95 3.9 s, slowest 6.4 s. 2 fallbacks on 429, 1 on 503, 1 backup.
+    - The gain comes mostly from the fallback on 429: no 18–48 s waits.
+    - Single runs on a calm free-tier day.
+  - **New defaults:** `LLM_HEDGE_AFTER_SECONDS=2`, `LLM_HEDGE_SAME_MODEL=true`. Added to the
+    `architecture.md` settings table. Not committed.
+  - Committed and pushed with user approval.

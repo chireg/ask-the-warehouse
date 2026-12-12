@@ -48,6 +48,9 @@ class Settings(BaseSettings):
 
     # Gemini thinking depth; lower is faster and uses less free-tier quota.
     gemini_thinking_level: Literal["minimal", "low", "medium", "high"] | None = "low"
+    # Comma-separated models tried at once, with no wait, when the main model returns 429 or
+    # 5xx. Each has its own free-tier quota. Empty = retry the main model only.
+    gemini_fallback_models: str = "gemini-3.1-flash-lite"
 
     # LLM call settings shared by both providers.
     # Output token cap, including thinking tokens.
@@ -63,6 +66,13 @@ class Settings(BaseSettings):
     llm_retry_5xx_base_seconds: float = Field(default=0.5, gt=0, le=60)
     # Also retry request timeouts (off by default: a timeout may already have cost quota).
     llm_retry_timeouts: bool = False
+    # Backup request: if an agent call has no answer after this many seconds, send the same
+    # request to the first fallback model and keep the first answer. 0 = off. Costs 1 extra
+    # request, from the free quota, only for slow calls.
+    # 2 s to the main model measured best (p7-hedge2s: p95 3.9 s against 18.7 s with both off).
+    llm_hedge_after_seconds: float = Field(default=2.0, ge=0, le=60)
+    # Send the backup request to the main model instead of the first fallback model.
+    llm_hedge_same_model: bool = True
 
     # Embeddings. The vector column is sized from embedding_dim, so changing the model
     # means changing the dimension too and re-running ingestion.

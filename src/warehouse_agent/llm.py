@@ -15,6 +15,7 @@ import json
 import re
 import logging
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import cached_property
@@ -165,8 +166,20 @@ class _Retries:
     def count(self) -> int:
         return len(self.reasons)
 
+    @property
+    def backoffs(self) -> int:
+        """Retries that waited; fallback switches and backup requests do not count."""
+        return sum(1 for r in self.reasons if not r.startswith(("fallback", "hedge")))
+
     def can_retry(self, delay: float, max_backoff: float) -> bool:
-        return self.count < self.max_retries and delay <= max_backoff
+        return self.backoffs < self.max_retries and delay <= max_backoff
+
+    def note(self, reason: str, detail: str) -> None:
+        """Record an extra request that needed no wait (a fallback switch or a backup request)."""
+        self.reasons.append(reason)
+        logger.info(
+            "LLM %s provider=%s model=%s %s", reason, self.provider, self.model, detail
+        )
 
     def wait(self, reason: str, delay: float) -> None:
         self.reasons.append(reason)
@@ -198,12 +211,23 @@ class GeminiLLM:
         retry_5xx_base_seconds: float = 0.5,
         retry_timeouts: bool = False,
         compat: bool = False,
+        fallback_models: Sequence[str] = (),
+        hedge_after_seconds: float = 0.0,
+        hedge_same_model: bool = False,
         client=None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         self.api_key = api_key
         self.model = model
         self.name = f"gemini:{model}"
+        # On 429/5xx, switch at once to the next model (separate free-tier quota), no wait.
+        self.fallback_models = tuple(m for m in fallback_models if m and m != model)
+        # If a request is still running after this many seconds, send a backup request (to the
+        # first fallback model, else the same model) and use whichever answers first. 0 = off.
+        self.hedge_after_seconds = hedge_after_seconds
+        # Send the backup request to the same model instead of the first fallback.
+        self.hedge_same_model = hedge_same_model
+        self._pool: ThreadPoolExecutor | None = None
         self.thinking_level = thinking_level
         self.max_output_tokens = max_output_tokens
         self.timeout_seconds = timeout_seconds
@@ -268,23 +292,27 @@ class GeminiLLM:
                 response_json_schema=schema,
             )
         rt = _Retries("gemini", self.model, self.max_retries, self._sleep)
+        models = [self.model, *self.fallback_models]
+        current = 0
         while True:
             try:
-                resp = client.models.generate_content(
-                    model=self.model, contents=contents, config=config
-                )
+                resp, used = self._send(client, models, current, contents, config, rt)
                 break
             except errors.APIError as e:
                 code = e.code
                 msg = str(e.message)
                 if code in (401, 403) or (code == 400 and "API key" in msg):
                     raise LLMError("auth", f"{code} {msg}") from e
+                if code in (429, 500, 503, 504) and current + 1 < len(models):
+                    current += 1
+                    rt.note(f"fallback_http_{code}", f"switching to {models[current]}")
+                    continue
                 if code in (429, 500, 503, 504):
                     kind = "rate_limit" if code == 429 else "api"
                     base = (
                         self.retry_429_base_seconds if code == 429 else self.retry_5xx_base_seconds
                     )
-                    delay = _retry_delay(e, rt.count, self.max_backoff_seconds, base)
+                    delay = _retry_delay(e, rt.backoffs, self.max_backoff_seconds, base)
                     # A long suggested wait usually means the daily quota is gone.
                     if not rt.can_retry(delay, self.max_backoff_seconds):
                         raise rt.error(kind, f"{code} {msg}") from e
@@ -301,7 +329,7 @@ class GeminiLLM:
                     raise
                 if reason == "timeout" and not self.retry_timeouts:
                     raise rt.error("api", f"timeout: {type(e).__name__}: {e}") from e
-                delay = _retry_delay(None, rt.count, self.max_backoff_seconds, self.retry_5xx_base_seconds)
+                delay = _retry_delay(None, rt.backoffs, self.max_backoff_seconds, self.retry_5xx_base_seconds)
                 if not rt.can_retry(delay, self.max_backoff_seconds):
                     prefix = "timeout: " if reason == "timeout" else ""
                     raise rt.error("api", f"{prefix}{type(e).__name__}: {e}") from e
@@ -321,13 +349,50 @@ class GeminiLLM:
         return LLMResponse(
             text=text,
             data=_parse_json(text, tolerant=self.compat) if schema else None,
-            model=self.model,
+            model=used,
             input_tokens=in_tok,
             output_tokens=out_tok,
             retries=rt.count,
             retry_reasons=tuple(rt.reasons),
             retry_wait_ms=rt.wait_ms,
         )
+
+    def _send(self, client, models: list[str], current: int, contents, config, rt: _Retries):
+        """One request to models[current], plus a backup request if it is slow.
+
+        Returns (response, model that answered). If both requests fail, the last error is
+        raised, so the caller's retry and fallback rules apply to it.
+        """
+        model = models[current]
+
+        def call(name: str):
+            return client.models.generate_content(model=name, contents=contents, config=config)
+
+        if self.hedge_after_seconds <= 0:
+            return call(model), model
+        if self._pool is None:
+            self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="llm-hedge")
+        first = self._pool.submit(call, model)
+        done, _ = wait([first], timeout=self.hedge_after_seconds)
+        if done:
+            return first.result(), model
+        backup = model
+        if not self.hedge_same_model and current + 1 < len(models):
+            backup = models[current + 1]
+        rt.note("hedge", f"no answer after {self.hedge_after_seconds:.1f}s; backup to {backup}")
+        second = self._pool.submit(call, backup)
+        names = {first: model, second: backup}
+        pending = set(names)
+        error: BaseException | None = None
+        while pending:
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                try:
+                    return future.result(), names[future]
+                except BaseException as e:  # keep waiting for the other request
+                    error = e
+        assert error is not None
+        raise error
 
 
 def _anthropic_delay(exc: Any, attempt: int, max_backoff: float, base: float) -> float:
@@ -514,4 +579,7 @@ def get_llm(settings: Settings | None = None) -> LLM:
         retry_429_base_seconds=s.llm_retry_429_base_seconds,
         retry_5xx_base_seconds=s.llm_retry_5xx_base_seconds,
         retry_timeouts=s.llm_retry_timeouts,
+        fallback_models=[m.strip() for m in s.gemini_fallback_models.split(",") if m.strip()],
+        hedge_after_seconds=s.llm_hedge_after_seconds,
+        hedge_same_model=s.llm_hedge_same_model,
     )

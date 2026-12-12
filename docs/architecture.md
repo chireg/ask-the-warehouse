@@ -433,6 +433,8 @@ Every setting is an env var on `Settings` in `src/warehouse_agent/config.py` and
 | `AGENT_MAX_LLM_CALLS` | 4 | Hard cap per question |
 | `AGENT_HISTORY_TURNS` | 3 | Turns the planner sees |
 | `AGENT_WARMUP` | true | Pre-load local models at start-up |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.1-flash-lite` | Tried at once, with no wait, on 429 or 5xx |
+| `LLM_HEDGE_AFTER_SECONDS` | 2 | Backup request for a slow agent call (0 = off) |
 | `TRACING` | `none` | `none` or `langfuse` |
 | `TRACING_CAPTURE_CONTENT` | true | Send prompts and answers to Langfuse |
 | `EVAL_JUDGE_MODEL` | `gemma-4-31b-it` | RAGAS-style judge |

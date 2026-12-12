@@ -424,3 +424,93 @@ def test_non_compat_unchanged():
     assert kw["contents"] == "hi" and kw["config"].system_instruction == "sys"
     assert kw["config"].response_mime_type == "application/json"
     assert r.data is None  # strict parse only
+
+
+def test_gemini_switches_to_fallback_model_without_waiting():
+    client = FakeGenai([err(503), gemini_resp()])
+    llm, sleeps = gemini(client, fallback_models=["fb", "m"])
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    assert [c["model"] for c in client.calls] == ["m", "fb"]
+    assert sleeps == []
+    assert (r.model, r.retry_reasons) == ("fb", ("fallback_http_503",))
+
+
+def test_gemini_backs_off_on_the_last_model_after_fallbacks_are_used():
+    client = FakeGenai([err(429), err(503), gemini_resp()])
+    llm, sleeps = gemini(client, fallback_models=["fb"])
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    assert [c["model"] for c in client.calls] == ["m", "fb", "fb"]
+    assert sleeps == [0.5]
+    assert r.retry_reasons == ("fallback_http_429", "http_503")
+
+
+class ByModel:
+    """Fake client whose answer depends on the model; `slow` models block until released."""
+
+    def __init__(self, outcomes, slow=()):
+        import threading
+
+        self.outcomes = outcomes
+        self.slow = set(slow)
+        self.release = threading.Event()
+        self.calls = []
+        self.models = SimpleNamespace(generate_content=self._gen)
+
+    def _gen(self, *, model, contents, config):
+        self.calls.append(model)
+        if model in self.slow:
+            assert self.release.wait(5)
+        o = self.outcomes[model]
+        if isinstance(o, Exception):
+            raise o
+        return o
+
+
+def test_gemini_backup_request_wins_when_the_first_is_slow():
+    client = ByModel({"m": gemini_resp('{"sql":"slow"}'), "fb": gemini_resp()}, slow={"m"})
+    llm, _ = gemini(client, fallback_models=["fb"], hedge_after_seconds=0.05)
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    client.release.set()
+    assert (r.model, r.data["sql"], r.retry_reasons) == ("fb", "SELECT 1", ("hedge",))
+    assert client.calls == ["m", "fb"]
+
+
+def test_gemini_no_backup_request_when_the_answer_is_fast():
+    client = ByModel({"m": gemini_resp(), "fb": gemini_resp()})
+    llm, _ = gemini(client, fallback_models=["fb"], hedge_after_seconds=1.0)
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    assert (r.model, r.retries, client.calls) == ("m", 0, ["m"])
+
+
+def test_gemini_backup_request_failure_waits_for_the_first():
+    client = ByModel({"m": gemini_resp(), "fb": err(503)}, slow={"m"})
+    llm, _ = gemini(client, fallback_models=["fb"], hedge_after_seconds=0.05)
+    import threading
+
+    timer = threading.Timer(0.2, client.release.set)
+    timer.start()
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    assert r.model == "m"
+
+
+def test_get_llm_passes_fallback_and_backup_settings():
+    s = Settings(_env_file=None, gemini_api_key="k", gemini_fallback_models=" a , b ,",
+                 llm_hedge_after_seconds=2.5)
+    llm = get_llm(s)
+    assert (llm.fallback_models, llm.hedge_after_seconds) == (("a", "b"), 2.5)
+
+
+def test_gemini_backup_request_can_use_the_same_model():
+    class Counting(ByModel):
+        def _gen(self, *, model, contents, config):
+            self.calls.append(model)
+            if len(self.calls) == 1:
+                assert self.release.wait(5)
+            return self.outcomes[model]
+
+    client = Counting({"m": gemini_resp(), "fb": gemini_resp()})
+    llm, _ = gemini(client, fallback_models=["fb"], hedge_after_seconds=0.05,
+                    hedge_same_model=True)
+    r = llm.complete("sys", "hi", schema=SCHEMA)
+    client.release.set()
+    assert (r.model, client.calls, r.retry_reasons) == ("m", ["m", "m"], ("hedge",))
