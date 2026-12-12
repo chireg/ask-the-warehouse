@@ -241,8 +241,8 @@ Langfuse one); CI if the suite passes in a fresh clone.
 1. Phases 0 to 7 are done and pushed.
 2. The user may add a Langfuse trace screenshot as `docs/assets/langfuse-trace.*` and link it
    from the README.
-3. Check on GitHub that the Mermaid diagrams in `docs/architecture.md` render, and that the
-   `tests` workflow passes.
+3. Done: the user confirmed that the Mermaid diagrams in `docs/architecture.md` render on GitHub,
+   and the `tests` workflow passes.
 4. Optional:
    - fused plan+SQL call to save about 1.1 s on SQL questions;
    - Langfuse datasets;
@@ -442,3 +442,5 @@ Langfuse one); CI if the suite passes in a fresh clone.
   - **New defaults:** `LLM_HEDGE_AFTER_SECONDS=2`, `LLM_HEDGE_SAME_MODEL=true`. Added to the
     `architecture.md` settings table. Not committed.
   - Committed and pushed with user approval.
+  - The user confirmed on 2026-12-12 that the Mermaid diagrams render on GitHub. Next step:
+    only the optional items in section 7.
